@@ -224,8 +224,6 @@ export async function routes(app) {
 
   app.delete('/api/foods/:id', async (request, reply) => {
     const id = Number(request.params.id);
-    // Rimuovo le voci del diario che usano questo alimento.
-    db.prepare('DELETE FROM diary_entries WHERE food_id = ?').run(id);
     // Rimuovo i menu che contengono questo alimento.
     for (const plan of db.prepare('SELECT day, meal, items FROM menu_plans').all()) {
       let items;
