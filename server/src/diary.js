@@ -201,15 +201,24 @@ export function listDay(day) {
 
 // --- Colazione automatica -------------------------------------------------
 
-export function ensureTemplate() {
-  const existing = db.prepare('SELECT * FROM meal_templates ORDER BY id LIMIT 1').get();
+export function ensureTemplate(meal = 'colazione') {
+  const existing = db.prepare('SELECT * FROM meal_templates WHERE meal = ? ORDER BY id LIMIT 1').get(meal);
   if (existing) return existing;
-  db.prepare("INSERT INTO meal_templates (name, meal, active) VALUES ('Colazione', 'colazione', 1)").run();
-  return db.prepare('SELECT * FROM meal_templates ORDER BY id LIMIT 1').get();
+  const name = meal === 'colazione' ? 'Colazione' : meal === 'pranzo' ? 'Pranzo' : meal === 'cena' ? 'Cena' : 'Spuntino';
+  db.prepare('INSERT INTO meal_templates (name, meal, active) VALUES (?, ?, 1)').run(name, meal);
+  return db.prepare('SELECT * FROM meal_templates WHERE meal = ? ORDER BY id LIMIT 1').get(meal);
 }
 
-export function breakfastTemplate() {
-  const template = ensureTemplate();
+export function listTemplates() {
+  const meals = ['colazione', 'pranzo', 'cena', 'spuntino'];
+  return meals.map((meal) => {
+    const t = ensureTemplate(meal);
+    return { id: t.id, name: t.name, meal: t.meal, active: Boolean(t.active) };
+  });
+}
+
+export function templateFor(meal = 'colazione') {
+  const template = ensureTemplate(meal);
   const items = db
     .prepare(`
       SELECT i.*, f.name AS food_name, f.unit AS food_unit, f.grams_per_piece,
@@ -242,14 +251,19 @@ export function breakfastTemplate() {
   };
 }
 
-export function setTemplateActive(active) {
-  const template = ensureTemplate();
+export function breakfastTemplate() {
+  return templateFor('colazione');
+}
+
+export function setTemplateActive(active, meal = 'colazione') {
+  const template = ensureTemplate(meal);
   db.prepare('UPDATE meal_templates SET active = ? WHERE id = ?').run(active ? 1 : 0, template.id);
-  return breakfastTemplate();
+  return templateFor(meal);
 }
 
 export function addTemplateItem(body) {
-  const template = ensureTemplate();
+  const meal = (body && body.meal) ? body.meal : 'colazione';
+  const template = ensureTemplate(meal);
   const grams = toNumber(body.grams);
   if (grams === null || grams <= 0) throw badRequest('Inserisci i grammi');
 
@@ -270,8 +284,9 @@ export function addTemplateItem(body) {
 export function deleteTemplateItem(id) {
   const item = db.prepare('SELECT * FROM meal_template_items WHERE id = ?').get(Number(id));
   if (!item) throw notFound('Riga non trovata');
+  const tpl = db.prepare('SELECT meal FROM meal_templates WHERE id = ?').get(item.template_id);
   db.prepare('DELETE FROM meal_template_items WHERE id = ?').run(item.id);
-  return breakfastTemplate();
+  return templateFor(tpl?.meal ?? 'colazione');
 }
 
 // Aggiunge la colazione del giorno una volta sola. Con force ripete il giro.
@@ -279,51 +294,51 @@ export function runBreakfast(day, force = false) {
   const todayText = today();
   if (day !== todayText) return { added: 0, skipped: 0 };
 
-  const template = breakfastTemplate();
-  if (template.items.length === 0) return { added: 0, skipped: 0 };
-  const alreadyRun = db.prepare('SELECT day FROM breakfast_runs WHERE day = ?').get(day);
-  if (alreadyRun && !force) return { added: 0, skipped: 0 };
-  if (!template.active) return { added: 0, skipped: 0 };
+  const templates = listTemplates().filter((t) => t.active);
+  let totalAdded = 0;
+  let totalSkipped = 0;
+  for (const t of templates) {
+    const template = templateFor(t.meal);
+    if (template.items.length === 0) continue;
 
-  const present = new Set(
-    db
-      .prepare('SELECT food_id, recipe_id FROM diary_entries WHERE day = ? AND template_id = ?')
-      .all(day, template.id)
-      .map((row) => `${row.food_id ?? ''}:${row.recipe_id ?? ''}`),
-  );
+    const present = new Set(
+      db
+        .prepare('SELECT food_id, recipe_id FROM diary_entries WHERE day = ? AND template_id = ?')
+        .all(day, template.id)
+        .map((row) => `${row.food_id ?? ''}:${row.recipe_id ?? ''}`),
+    );
 
-  let added = 0;
-  let skipped = 0;
-  for (const item of template.items) {
-    const key = `${item.food_id ?? ''}:${item.recipe_id ?? ''}`;
-    if (present.has(key)) continue;
+    let added = 0;
+    let skipped = 0;
+    for (const item of template.items) {
+      const key = `${item.food_id ?? ''}:${item.recipe_id ?? ''}`;
+      if (present.has(key)) continue;
 
-    const result = addEntry({
-      day,
-      meal: template.meal,
-      foodId: item.food_id,
-      recipeId: item.recipe_id,
-      grams: item.grams,
-      source: 'template',
-      templateId: template.id,
-    });
+      const result = addEntry({
+        day,
+        meal: template.meal,
+        foodId: item.food_id,
+        recipeId: item.recipe_id,
+        grams: item.grams,
+        source: 'template',
+        templateId: template.id,
+      });
 
-    if (result.consumed <= 0) {
-      db.prepare('DELETE FROM diary_entries WHERE id = ?').run(result.id);
-      skipped += 1;
-      continue;
+      if (result.consumed <= 0) {
+        db.prepare('DELETE FROM diary_entries WHERE id = ?').run(result.id);
+        skipped += 1;
+        continue;
+      }
+
+      present.add(key);
+      added += 1;
     }
 
-    present.add(key);
-    added += 1;
+    totalAdded += added;
+    totalSkipped += skipped;
   }
 
-  db.prepare(`
-    INSERT INTO breakfast_runs (day, template_id) VALUES (?, ?)
-    ON CONFLICT(day) DO UPDATE SET template_id = excluded.template_id
-  `).run(day, template.id);
-
-  return { added, skipped };
+  return { added: totalAdded, skipped: totalSkipped };
 }
 
 export { toDay };

@@ -41,8 +41,10 @@ import {
   ensureTemplate,
   copyDay,
   listDay,
+  listTemplates,
   runBreakfast,
   setTemplateActive,
+  templateFor,
   updateEntryAmount,
 } from './diary.js';
 
@@ -532,6 +534,28 @@ export async function routes(app) {
   app.post('/api/breakfast/apply', async (request) => {
     const day = checkDay((request.body ?? {}).day ?? toDay());
     if (day !== toDay()) throw badRequest('La colazione automatica vale solo per oggi');
+    const run = runBreakfast(day, true);
+    return { ...listDay(day), autoAdded: run.added, autoSkipped: run.skipped };
+  });
+
+  // --- Template pasti ricorrenti ------------------------------------------
+
+  app.get('/api/templates', async () => listTemplates().map((t) => ({ ...t, ...templateFor(t.meal) })));
+
+  app.get('/api/templates/:meal', async (request) => templateFor(request.params.meal));
+
+  app.patch('/api/templates/:meal', async (request) => setTemplateActive(Boolean((request.body ?? {}).active), request.params.meal));
+
+  app.post('/api/templates/:meal/items', async (request, reply) => {
+    const template = addTemplateItem({ ...(request.body ?? {}), meal: request.params.meal });
+    return reply.code(201).send(template);
+  });
+
+  app.delete('/api/templates/items/:id', async (request) => deleteTemplateItem(Number(request.params.id)));
+
+  app.post('/api/templates/apply', async (request) => {
+    const day = checkDay((request.body ?? {}).day ?? toDay());
+    if (day !== toDay()) throw badRequest('I pasti ricorrenti valgono solo per oggi');
     const run = runBreakfast(day, true);
     return { ...listDay(day), autoAdded: run.added, autoSkipped: run.skipped };
   });
