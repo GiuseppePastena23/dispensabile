@@ -47,6 +47,12 @@ La UI nuova è nel progetto Flutter `dispensabile-app` (fuori da questo repo). P
 
 Il server usa `flutter-web` se contiene `index.html`. Se la cartella manca, usa la vecchia UI React compilata da `web/`.
 
+### Menu e tag dei pasti
+
+Ogni alimento ha dei tag: `colazione`, `pranzo`, `cena`, `spuntino`. Senza tag vale per ogni pasto.
+Il menu generato (dalla pagina **Menu del giorno**) usa solo prodotti, mai ricette, e per ogni pasto sceglie alimenti con il tag giusto: la colazione non prende la pasta, il pranzo non prende i biscotti.
+I tag si propongono da soli dal nome del prodotto e si cambiano dalla dispensa, sotto **Va bene per**.
+
 ## Accesso da fuori con Cloudflare Tunnel
 
 1. Entra in Cloudflare Zero Trust, sezione **Networks > Tunnels**, e crea un tunnel.

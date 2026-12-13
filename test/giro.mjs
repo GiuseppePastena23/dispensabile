@@ -240,6 +240,52 @@ async function prova() {
     piano?.items.map((item) => item.name).join(', '),
   );
 
+  // 7b. Tag dei pasti e menu sensato
+  const biscotti = await post('/api/foods', {
+    name: 'Biscotti secchi', kcal: 400, protein: 7, carbs: 75, fat: 12, purchase: { grams: 500 },
+  });
+  check('tag colazione dal nome', /colazione/.test(biscotti.tags ?? ''), biscotti.tags);
+
+  const pasta = await post('/api/foods', {
+    name: 'Pasta di semola', kcal: 350, protein: 12, carbs: 70, fat: 1.5, purchase: { grams: 500 },
+  });
+  check('tag pranzo e cena dal nome', /pranzo/.test(pasta.tags ?? '') && /cena/.test(pasta.tags ?? ''), pasta.tags);
+
+  const menuColazione = await post(`/api/menu/${oggi}/generate`, { meal: 'colazione' });
+  const pianoColazione = menuColazione.meals.find((meal) => meal.meal === 'colazione')?.plan;
+  check(
+    'colazione generata',
+    Boolean(pianoColazione) && pianoColazione.items.length > 0,
+    pianoColazione?.items.map((item) => item.name).join(', '),
+  );
+  check(
+    'la pasta non esce a colazione',
+    pianoColazione?.items.every((item) => item.foodId !== pasta.id),
+  );
+
+  let biscottiAPranzo = false;
+  for (let giro = 0; giro < 10; giro += 1) {
+    const giroMenu = await post(`/api/menu/${oggi}/generate`, { meal: 'pranzo' });
+    const giroPiano = giroMenu.meals.find((meal) => meal.meal === 'pranzo')?.plan;
+    if (giroPiano?.items.some((item) => item.foodId === biscotti.id)) biscottiAPranzo = true;
+  }
+  check('i biscotti non escono a pranzo', biscottiAPranzo === false);
+
+  const menuSpuntino = await post(`/api/menu/${oggi}/generate`, { meal: 'spuntino' });
+  const pianoSpuntino = menuSpuntino.meals.find((meal) => meal.meal === 'spuntino')?.plan;
+  check(
+    'spuntino generato e leggero',
+    Boolean(pianoSpuntino) && pianoSpuntino.kcal <= 400,
+    pianoSpuntino ? `${pianoSpuntino.kcal} kcal` : 'vuoto',
+  );
+
+  const menuCompleto = await call(`/api/menu/${oggi}`);
+  check('quattro pasti nel menu', menuCompleto.meals.length === 4);
+  check(
+    'menu solo con prodotti, mai ricette',
+    menuCompleto.meals.every((meal) => !meal.plan || meal.plan.items.every((item) => !item.recipeId)),
+  );
+
   await patch(`/api/foods/${food.id}/stock`, { grams: 0 });
   const inLista = await post(`/api/menu/${oggi}/shopping`);
   check('menu in lista spesa', inLista.added >= 1, `aggiunti ${inLista.added}`);

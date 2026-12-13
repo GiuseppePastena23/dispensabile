@@ -23,6 +23,7 @@ import { cookRecipe, deleteRecipe, insertRecipe, listRecipes, loadRecipe, update
 import { addFoodItem, addManualItem, buyItem, listShopping, removeItem } from './shopping.js';
 import { addWater, healthState, removeWater, saveTarget, saveWaterSettings, saveWeight } from './health.js';
 import { applyPlan, generatePlan, menuState, menuToShopping } from './menu.js';
+import { normalizeTags } from './tags.js';
 import { notifySettings, pushState, saveNotifySettings, sendToAll, subscribe, unsubscribe } from './push.js';
 import { deletePhoto, listPhotos, photoPath, savePhoto } from './photos.js';
 import {
@@ -150,17 +151,18 @@ export async function routes(app) {
       fiber: body.fiber === undefined ? food.fiber : toNumber(body.fiber),
       salt: body.salt === undefined ? food.salt : toNumber(body.salt),
       min_stock: body.minStock === undefined ? food.min_stock : toNumber(body.minStock) ?? 0,
+      tags: body.tags === undefined ? food.tags : normalizeTags(body.tags),
     };
 
     db.prepare(`
       UPDATE foods SET name = ?, brand = ?, barcode = ?, unit = ?, grams_per_piece = ?, kcal = ?,
         protein = ?, carbs = ?, sugars = ?, fat = ?, saturated_fat = ?, fiber = ?, salt = ?,
-        min_stock = ?, updated_at = datetime('now')
+        min_stock = ?, tags = ?, updated_at = datetime('now')
       WHERE id = ?
     `).run(
       next.name, next.brand, next.barcode, next.unit, next.grams_per_piece, next.kcal,
       next.protein, next.carbs, next.sugars, next.fat, next.saturated_fat, next.fiber,
-      next.salt, next.min_stock, id,
+      next.salt, next.min_stock, next.tags, id,
     );
 
     return loadFood(id);

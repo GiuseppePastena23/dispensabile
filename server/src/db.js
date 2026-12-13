@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { seedFoods } from './seed.js';
+import { guessTags } from './tags.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const dataDir = process.env.DATA_DIR || join(here, '..', '..', 'data');
@@ -22,6 +23,18 @@ function ensureColumn(table, column, definition) {
 }
 
 ensureColumn('diary_entries', 'missing_g', 'REAL NOT NULL DEFAULT 0');
+
+// Tag dei pasti: per quali pasti va bene un alimento.
+ensureColumn('foods', 'tags', 'TEXT');
+
+// Riempie i tag mancanti dal nome, una volta sola.
+function fillTags() {
+  const rows = db.prepare('SELECT id, name FROM foods WHERE tags IS NULL').all();
+  const update = db.prepare('UPDATE foods SET tags = ? WHERE id = ?');
+  for (const row of rows) update.run(guessTags(row.name), row.id);
+}
+
+fillTags();
 
 // La lista della spesa accetta anche voci scritte a mano: food_id può essere vuoto.
 function migrateShoppingItems() {
@@ -54,9 +67,9 @@ function loadSeed() {
   if (row.n > 0) return 0;
 
   const insert = db.prepare(`
-    INSERT INTO foods (name, brand, unit, grams_per_piece, kcal, protein, carbs, sugars,
-                       fat, saturated_fat, fiber, salt, source, min_stock)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'seed', ?)
+          INSERT INTO foods (name, brand, unit, grams_per_piece, kcal, protein, carbs, sugars,
+                       fat, saturated_fat, fiber, salt, source, min_stock, tags)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'seed', ?, ?)
   `);
 
   db.exec('BEGIN');
@@ -65,7 +78,7 @@ function loadSeed() {
       insert.run(
         f.name, null, f.unit ?? 'g', f.gramsPerPiece ?? null,
         f.kcal, f.protein, f.carbs, f.sugars, f.fat, f.saturatedFat, f.fiber, f.salt,
-        f.minStock ?? 0,
+        f.minStock ?? 0, guessTags(f.name),
       );
     }
     db.exec('COMMIT');

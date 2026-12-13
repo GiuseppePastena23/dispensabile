@@ -2,33 +2,46 @@ import { db } from './db.js';
 import { addEntry, listDay } from './diary.js';
 import { syncShopping } from './shopping.js';
 import { targetState } from './health.js';
-import { recipePer100 } from './recipes.js';
+import { allowedFor, tagsOf } from './tags.js';
 import { badRequest, checkDay, round, toDay } from './util.js';
 
-const MEALS = ['pranzo', 'cena'];
-const SHARE = { pranzo: 0.35, cena: 0.3 };
+const MEALS = ['colazione', 'pranzo', 'cena', 'spuntino'];
+const SHARE = { colazione: 0.25, pranzo: 0.35, cena: 0.3, spuntino: 0.1 };
 const REPEAT_LIMIT = 2;
 const REPEAT_DAYS = 7;
 
-function classify(food) {
+const DAIRY = /latte|yogurt|yoghurt|kefir|skyr|ricotta|mozzarella|stracchino|philadelphia/i;
+const FRUIT = /mela|banana|pera|arancia|mandarino|kiwi|fragol|uva|pesca|albicocca|prugna|melone|anguria|ananas|frutti di bosco|mirtill|limone/i;
+const NUTS = /mandorle|noci|nocciole|pistacchi|arachidi|anacardi|semi di|cocco/i;
+const BREAD = /pane|fette biscottate|biscotti|cereali|fiocchi|muesli|corn flakes|gallette|cracker/i;
+
+// Che cosa è un alimento, guardando nome e valori.
+function kind(food) {
+  const name = String(food.name ?? '');
   const kcal = food.kcal ?? 0;
+  if (!(kcal > 0)) return null;
+  if (DAIRY.test(name)) return 'dairy';
+  if (FRUIT.test(name)) return 'fruit';
+  if (NUTS.test(name)) return 'nuts';
+  if (BREAD.test(name)) return 'carb';
+
   const protein = food.protein ?? 0;
   const carbs = food.carbs ?? 0;
   const fat = food.fat ?? 0;
-  if (kcal <= 0) return null;
-
   if (fat >= 50) return 'fat';
   if (protein >= 10 && (protein * 4) / kcal >= 0.25) return 'protein';
   if (carbs >= 40) return 'carb';
-  if (kcal <= 60 && carbs < 20 && food.unit === 'g') return 'veg';
+  if (kcal <= 60 && carbs < 20) return 'veg';
   return null;
 }
 
-function pools(foods) {
-  const out = { protein: [], carb: [], veg: [], fat: [] };
+// Alimenti adatti al pasto, divisi per ruolo.
+function pools(foods, meal) {
+  const out = { protein: [], carb: [], veg: [], fat: [], dairy: [], fruit: [], nuts: [] };
   for (const food of foods) {
-    const kind = classify(food);
-    if (kind) out[kind].push(food);
+    if (!allowedFor(tagsOf(food), meal)) continue;
+    const role = kind(food);
+    if (role) out[role].push(food);
   }
   return out;
 }
@@ -60,70 +73,108 @@ function item(food, role, grams) {
   };
 }
 
-// Una ricetta è un piatto completo: una porzione che arriva al target del pasto.
-function recipePlan(recipe, targetKcal) {
-  const per100 = recipePer100(recipe.id);
-  if (!per100 || !(per100.kcal > 0)) return null;
-
-  const grams = clamp(roundTo((targetKcal / per100.kcal) * 100, 10), 100, 600);
-  const factor = grams / 100;
-  const row = {
-    recipeId: recipe.id,
-    name: recipe.name,
-    unit: 'g',
-    role: 'dish',
-    grams,
-    kcal: round(per100.kcal * factor, 1),
-    protein: round(per100.protein * factor, 1),
-    carbs: round(per100.carbs * factor, 1),
-    fat: round(per100.fat * factor, 1),
-  };
-
-  return { items: [row], kcal: row.kcal, protein: row.protein, carbs: row.carbs, fat: row.fat };
-}
-
-function build(protein, carb, veg, fat, targetKcal, targetProtein) {
-  const items = [];
-
-  const proteinGrams = clamp(roundTo((targetProtein * 0.6) / (protein.protein / 100), 10), 60, 300);
-  items.push(item(protein, 'protein', proteinGrams));
-  if (veg) items.push(item(veg, 'veg', 150));
-  if (fat) items.push(item(fat, 'fat', 10));
-
-  const used = items.reduce((sum, row) => sum + row.kcal, 0);
-  const carbGrams = clamp(roundTo((targetKcal - used) / (carb.kcal / 100), 5), 20, 300);
-  items.push(item(carb, 'carb', carbGrams));
-
-  const kcal = round(items.reduce((sum, row) => sum + row.kcal, 0), 1);
+function totals(items) {
   return {
     items,
-    kcal,
+    kcal: round(items.reduce((sum, row) => sum + row.kcal, 0), 1),
     protein: round(items.reduce((sum, row) => sum + row.protein, 0), 1),
     carbs: round(items.reduce((sum, row) => sum + row.carbs, 0), 1),
     fat: round(items.reduce((sum, row) => sum + row.fat, 0), 1),
   };
 }
 
-// Quante volte la stessa coppia proteina + carboidrato è uscita negli ultimi giorni.
-function recentSignatures() {
+// Pranzo e cena: proteine, verdura, grassi e carboidrati per arrivare al target.
+function buildMain(pool, targetKcal, targetProtein) {
+  if (pool.protein.length === 0 || pool.carb.length === 0) return null;
+
+  const items = [];
+  const protein = pick(pool.protein);
+  const proteinGrams = clamp(roundTo((targetProtein * 0.6) / ((protein.protein ?? 1) / 100), 10), 60, 300);
+  items.push(item(protein, 'protein', proteinGrams));
+
+  if (pool.veg.length > 0) items.push(item(pick(pool.veg), 'veg', 150));
+  if (pool.fat.length > 0) items.push(item(pick(pool.fat), 'fat', 10));
+
+  const used = items.reduce((sum, row) => sum + row.kcal, 0);
+  const carb = pick(pool.carb);
+  items.push(item(carb, 'carb', clamp(roundTo((targetKcal - used) / ((carb.kcal ?? 1) / 100), 5), 20, 300)));
+
+  return totals(items);
+}
+
+// Colazione: latticino, frutta e un carboidrato che chiude il conto.
+function buildBreakfast(pool, targetKcal) {
+  if (pool.carb.length === 0) return null;
+  if (pool.dairy.length === 0 && pool.protein.length === 0) return null;
+
+  const items = [];
+  if (pool.dairy.length > 0) {
+    const dairy = pick(pool.dairy);
+    const grams = dairy.grams_per_piece
+      ? clamp(roundTo(dairy.grams_per_piece, 10), 60, 250)
+      : 200;
+    items.push(item(dairy, 'dairy', grams));
+  } else {
+    items.push(item(pick(pool.protein), 'protein', 100));
+  }
+
+  if (pool.fruit.length > 0) items.push(item(pick(pool.fruit), 'fruit', 150));
+  if (pool.nuts.length > 0) items.push(item(pick(pool.nuts), 'nuts', 10));
+
+  const used = items.reduce((sum, row) => sum + row.kcal, 0);
+  const carb = pick(pool.carb);
+  items.push(item(carb, 'carb', clamp(roundTo((targetKcal - used) / ((carb.kcal ?? 1) / 100), 5), 20, 200)));
+
+  return totals(items);
+}
+
+// Spuntino: una cosa sola, leggera.
+function buildSnack(pool, targetKcal) {
+  const items = [];
+
+  if (pool.fruit.length > 0) {
+    const fruit = pick(pool.fruit);
+    items.push(item(fruit, 'fruit', clamp(roundTo(targetKcal / ((fruit.kcal ?? 1) / 100), 10), 50, 300)));
+  } else if (pool.dairy.length > 0) {
+    const dairy = pick(pool.dairy);
+    items.push(item(dairy, 'dairy', clamp(roundTo(targetKcal / ((dairy.kcal ?? 1) / 100), 10), 50, 300)));
+  } else if (pool.nuts.length > 0) {
+    const nuts = pick(pool.nuts);
+    items.push(item(nuts, 'nuts', clamp(roundTo(targetKcal / ((nuts.kcal ?? 1) / 100), 5), 10, 60)));
+  } else if (pool.carb.length > 0) {
+    const carb = pick(pool.carb);
+    items.push(item(carb, 'carb', clamp(roundTo(targetKcal / ((carb.kcal ?? 1) / 100), 5), 20, 150)));
+  } else {
+    return null;
+  }
+
+  // Con la frutta da sola non arrivo al target: aggiungo yogurt o altra frutta.
+  const used = items.reduce((sum, row) => sum + row.kcal, 0);
+  if (used < targetKcal * 0.75) {
+    const extra = [...pool.dairy, ...pool.fruit].find(
+      (food) => !items.some((row) => row.foodId === food.id),
+    );
+    if (extra) {
+      const grams = clamp(roundTo((targetKcal - used) / ((extra.kcal ?? 1) / 100), 10), 10, 200);
+      items.push(item(extra, kind(extra) ?? 'extra', grams));
+    }
+  }
+
+  return totals(items);
+}
+
+// Quante volte un alimento è già uscito in quel pasto negli ultimi giorni.
+function recentUse() {
   const since = new Date();
   since.setDate(since.getDate() - (REPEAT_DAYS - 1));
 
   const counts = new Map();
-  for (const row of db.prepare('SELECT items FROM menu_plans WHERE day >= ?').all(toDay(since))) {
-    const items = JSON.parse(row.items);
-    const dish = items.find((entry) => entry.role === 'dish');
-    if (dish?.recipeId) {
-      const key = `r${dish.recipeId}`;
+  for (const row of db.prepare('SELECT meal, items FROM menu_plans WHERE day >= ?').all(toDay(since))) {
+    for (const entry of JSON.parse(row.items)) {
+      if (!entry.foodId) continue;
+      const key = `${row.meal}:${entry.foodId}`;
       counts.set(key, (counts.get(key) ?? 0) + 1);
-      continue;
     }
-
-    const protein = items.find((entry) => entry.role === 'protein');
-    const carb = items.find((entry) => entry.role === 'carb');
-    if (!protein || !carb) continue;
-    const key = `${protein.foodId}-${carb.foodId}`;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return counts;
 }
@@ -162,52 +213,29 @@ export function generatePlan(day, meal) {
     db.prepare('SELECT food_id FROM stock_lots WHERE grams > 0 GROUP BY food_id').all().map((row) => row.food_id),
   );
   const stocked = foods.filter((food) => inStock.has(food.id));
-  const pool = pools(stocked.length >= 6 ? stocked : foods);
+  const base = stocked.length >= 6 ? stocked : foods;
 
-  if (pool.protein.length === 0 || pool.carb.length === 0) {
-    throw badRequest('Servono alimenti con proteine e carboidrati');
+  // Prima scelgo alimenti non usciti troppo spesso in questo pasto.
+  const counts = recentUse();
+  const fresh = base.filter((food) => (counts.get(`${meal}:${food.id}`) ?? 0) < REPEAT_LIMIT);
+  const source = fresh.length >= 4 ? fresh : base;
+
+  const pool = pools(source, meal);
+  let plan = null;
+  if (meal === 'colazione') plan = buildBreakfast(pool, targetKcal);
+  else if (meal === 'spuntino') plan = buildSnack(pool, targetKcal);
+  else plan = buildMain(pool, targetKcal, targetProtein);
+
+  if (!plan) {
+    const reason =
+      meal === 'spuntino'
+        ? 'Servono frutta, yogurt o frutta secca per lo spuntino'
+        : meal === 'colazione'
+          ? 'Servono latte o yogurt, frutta e pane o cereali per la colazione'
+          : `Servono alimenti adatti a ${meal}: proteine, carboidrati e verdura`;
+    throw badRequest(reason);
   }
 
-  const counts = recentSignatures();
-  const recipeCandidates = [];
-  const comboCandidates = [];
-
-  // Le ricette sono piatti completi: la porzione si taglia sul target del pasto.
-  for (const recipe of db.prepare('SELECT id, name FROM recipes ORDER BY id').all()) {
-    if ((counts.get(`r${recipe.id}`) ?? 0) >= REPEAT_LIMIT) continue;
-    const plan = recipePlan(recipe, targetKcal);
-    if (!plan) continue;
-    if (Math.abs(plan.kcal - targetKcal) / targetKcal <= 0.1) {
-      recipeCandidates.push({ plan, signature: `r${recipe.id}` });
-    }
-  }
-
-  let best = null;
-  for (let attempt = 0; attempt < 80; attempt += 1) {
-    const protein = pick(pool.protein);
-    const carb = pick(pool.carb);
-    const signature = `${protein.id}-${carb.id}`;
-
-    // Le prime volte evito le coppie già usate troppe volte nella settimana.
-    if (attempt < 60 && (counts.get(signature) ?? 0) >= REPEAT_LIMIT) continue;
-
-    const veg = pool.veg.length > 0 ? pick(pool.veg) : null;
-    const fat = pool.fat.length > 0 ? pick(pool.fat) : null;
-    const plan = build(protein, carb, veg, fat, targetKcal, targetProtein);
-    const diff = Math.abs(plan.kcal - targetKcal) / targetKcal;
-
-    if (!best || diff < best.diff) best = { plan, diff };
-    if (diff <= 0.1) comboCandidates.push({ plan, signature });
-  }
-
-  if (comboCandidates.length === 0 && best) comboCandidates.push({ plan: best.plan, signature: 'fallback' });
-  if (recipeCandidates.length === 0 && comboCandidates.length === 0) {
-    throw badRequest('Non riesco a comporre un menu con questi alimenti');
-  }
-
-  // Metà delle volte provo una tua ricetta, se ce n'è una adatta.
-  const useRecipe = recipeCandidates.length > 0 && (comboCandidates.length === 0 || Math.random() < 0.5);
-  const plan = useRecipe ? pick(recipeCandidates).plan : pick(comboCandidates).plan;
   db.prepare(`
     INSERT INTO menu_plans (day, meal, items, kcal, protein, carbs, fat)
     VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -219,8 +247,7 @@ export function generatePlan(day, meal) {
   return { ...menuState(day), generated: meal };
 }
 
-// Ingredienti di una voce del menu: alimento diretto o ingredienti della ricetta.
-// Per una ricetta li scalo alla porzione scelta, non alla ricetta intera.
+// Ingredienti di una voce del menu: alimento diretto o ingredienti della ricetta vecchia.
 function entryIngredients(entry) {
   if (entry.foodId) return [{ foodId: entry.foodId, grams: entry.grams }];
   if (!entry.recipeId) return [];
@@ -240,7 +267,6 @@ export function menuToShopping(day) {
   const rows = db.prepare('SELECT items FROM menu_plans WHERE day = ?').all(day);
   if (rows.length === 0) throw badRequest('Prima proponi un menu');
 
-  // Prima allineo la lista: così non conto voci vecchie che stanno per uscire.
   syncShopping();
 
   const need = new Map();
