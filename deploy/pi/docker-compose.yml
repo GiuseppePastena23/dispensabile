@@ -1,0 +1,29 @@
+# Backend sul Raspberry. L'immagine arriva da GHCR (CI su GitHub).
+# Uso: docker compose up -d   (serve .env con TUNNEL_TOKEN)
+services:
+  app:
+    image: ghcr.io/giuseppepastena23/dispensabile:latest
+    container_name: spesa-app
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - DATA_DIR=/app/data
+      - TZ=Europe/Rome
+      - WEB_DIST=/app/flutter-web
+    volumes:
+      - ./data:/app/data
+      - ./flutter-web:/app/flutter-web:ro
+
+  # La route del tunnel è http://127.0.0.1:3000: con host network
+  # cloudflared vede la porta 3000 del Raspberry.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: spesa-tunnel
+    restart: unless-stopped
+    network_mode: host
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN}
+    depends_on:
+      - app
