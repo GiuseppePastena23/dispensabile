@@ -3,6 +3,8 @@
 App personale per dispensa, pasti, spesa, acqua e peso. Nell'interfaccia si chiama **Spesa**.
 Include dispensa, ricette, diario, colazione automatica, lista della spesa, acqua, peso, target e menu.
 
+Questo repo contiene il server (Fastify + SQLite) e le API. La nuova interfaccia per web e telefono è un progetto Flutter separato (`dispensabile-app`); il frontend React in `web/` resta come versione precedente.
+
 ## Avvio in locale
 
 ```bash
