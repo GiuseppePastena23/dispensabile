@@ -1,0 +1,177 @@
+import { db } from './db.js';
+import { insertLot } from './stock.js';
+import { badRequest, daysUntil, notFound, round, toNumber, toText } from './util.js';
+
+// Un alimento entra in lista se scade entro questi giorni.
+const EXPIRY_DAYS = 3;
+
+function stockRows() {
+  return db
+    .prepare(`
+      SELECT f.id, f.name, f.unit, f.min_stock, f.grams_per_piece,
+             COALESCE(s.total, 0) AS stock_g,
+             s.nearest_expiry
+      FROM foods f
+      LEFT JOIN (
+        SELECT food_id, SUM(grams) AS total, MIN(expires_on) AS nearest_expiry
+        FROM stock_lots WHERE grams > 0 GROUP BY food_id
+      ) s ON s.food_id = f.id
+    `)
+    .all();
+}
+
+// Alimenti che devono stare in lista, con il motivo.
+function wantedItems() {
+  const wanted = new Map();
+
+  for (const row of stockRows()) {
+    const days = daysUntil(row.nearest_expiry);
+    const low = row.min_stock > 0 && row.stock_g <= row.min_stock;
+    const expiring = row.stock_g > 0 && days !== null && days <= EXPIRY_DAYS;
+    if (!low && !expiring) continue;
+    wanted.set(row.id, { ...row, days, origin: low ? 'low' : 'expiry' });
+  }
+
+  return wanted;
+}
+
+// Allinea la lista allo stato della dispensa: aggiunge e toglie le voci da sola.
+// Le voci scritte a mano non si toccano.
+export function syncShopping() {
+  const wanted = wantedItems();
+  // Le voci scelte a mano dall'utente restano, non le tocca nessuno.
+  const existing = db
+    .prepare("SELECT * FROM shopping_items WHERE food_id IS NOT NULL AND origin NOT IN ('chosen', 'menu')")
+    .all();
+  const present = new Set();
+
+  for (const item of existing) {
+    const want = wanted.get(item.food_id);
+    if (!want) {
+      db.prepare('DELETE FROM shopping_items WHERE id = ?').run(item.id);
+      continue;
+    }
+    present.add(item.food_id);
+    if (item.origin !== want.origin) {
+      db.prepare('UPDATE shopping_items SET origin = ? WHERE id = ?').run(want.origin, item.id);
+    }
+  }
+
+  for (const [foodId, want] of wanted) {
+    if (present.has(foodId)) continue;
+    db.prepare('INSERT INTO shopping_items (food_id, origin) VALUES (?, ?)').run(foodId, want.origin);
+  }
+}
+
+function suggestedGrams(row) {
+  if (!(row.min_stock > 0)) return 0;
+  const missing = Math.max(row.min_stock - row.stock_g, row.min_stock);
+  return Math.ceil(missing / 10) * 10;
+}
+
+export function listShopping() {
+  syncShopping();
+
+  const rows = db
+    .prepare(`
+      SELECT i.id, i.origin, i.created_at, i.food_id, i.name AS manual_name,
+             f.name AS food_name, f.unit, f.min_stock, f.grams_per_piece,
+             COALESCE(s.total, 0) AS stock_g,
+             s.nearest_expiry
+      FROM shopping_items i
+      LEFT JOIN foods f ON f.id = i.food_id
+      LEFT JOIN (
+        SELECT food_id, SUM(grams) AS total, MIN(expires_on) AS nearest_expiry
+        FROM stock_lots WHERE grams > 0 GROUP BY food_id
+      ) s ON s.food_id = i.food_id
+      ORDER BY (i.origin = 'expiry') DESC, (i.origin = 'low') DESC, COALESCE(f.name, i.name) COLLATE NOCASE
+    `)
+    .all();
+
+  const items = rows.map((row) => ({
+    id: row.id,
+    origin: row.origin,
+    created_at: row.created_at,
+    food_id: row.food_id,
+    name: row.food_id ? row.food_name : row.manual_name,
+    unit: row.unit ?? 'g',
+    min_stock: row.min_stock ?? 0,
+    grams_per_piece: row.grams_per_piece ?? null,
+    stock_g: round(row.stock_g),
+    nearest_expiry: row.nearest_expiry,
+    days_to_expiry: daysUntil(row.nearest_expiry),
+    suggested_g: row.food_id ? suggestedGrams(row) : 0,
+  }));
+
+  return {
+    items,
+    counts: {
+      total: items.length,
+      low: items.filter((item) => item.origin === 'low').length,
+      chosen: items.filter((item) => item.origin === 'chosen' || item.origin === 'menu').length,
+      expiry: items.filter((item) => item.origin === 'expiry').length,
+      manual: items.filter((item) => item.origin === 'manual').length,
+    },
+  };
+}
+
+// Aggiunge un alimento del tuo elenco alla lista, per scelta tua.
+export function addFoodItem(body) {
+  const foodId = Number(body.foodId);
+  if (!foodId) throw badRequest('Scegli un alimento');
+
+  const food = db.prepare('SELECT id, name FROM foods WHERE id = ?').get(foodId);
+  if (!food) throw notFound('Alimento non trovato');
+
+  const existing = db.prepare('SELECT id FROM shopping_items WHERE food_id = ?').get(foodId);
+  if (existing) return { added: false, id: existing.id };
+
+  const info = db.prepare("INSERT INTO shopping_items (food_id, origin) VALUES (?, 'chosen')").run(foodId);
+  return { added: true, id: Number(info.lastInsertRowid) };
+}
+
+export function addManualItem(body) {
+  const name = toText(body.name);
+  if (!name) throw badRequest('Scrivi cosa devi comprare');
+  if (name.length > 80) throw badRequest('Il nome è troppo lungo');
+
+  const existing = db
+    .prepare("SELECT id FROM shopping_items WHERE food_id IS NULL AND name = ? COLLATE NOCASE")
+    .get(name);
+  if (existing) return { added: false, id: existing.id };
+
+  const info = db
+    .prepare("INSERT INTO shopping_items (food_id, name, origin) VALUES (NULL, ?, 'manual')")
+    .run(name);
+  return { added: true, id: Number(info.lastInsertRowid) };
+}
+
+// Toglie una voce dalla lista senza registrare nessun acquisto.
+export function removeItem(id) {
+  const item = db.prepare('SELECT id FROM shopping_items WHERE id = ?').get(Number(id));
+  if (!item) throw notFound('Voce non trovata');
+  db.prepare('DELETE FROM shopping_items WHERE id = ?').run(item.id);
+  return { id: item.id };
+}
+
+// Spunta: per un alimento registra l'acquisto, per una voce scritta a mano la toglie.
+export function buyItem(id, body) {
+  const item = db.prepare('SELECT * FROM shopping_items WHERE id = ?').get(Number(id));
+  if (!item) throw notFound('Voce non trovata');
+
+  if (!item.food_id) {
+    db.prepare('DELETE FROM shopping_items WHERE id = ?').run(item.id);
+    return { bought: { name: item.name, unit: null, grams: null } };
+  }
+
+  const grams = toNumber(body.grams);
+  if (grams === null || grams <= 0) throw badRequest('Inserisci i grammi acquistati');
+
+  const food = db.prepare('SELECT name, unit FROM foods WHERE id = ?').get(item.food_id);
+  if (!food) throw notFound('Alimento non trovato');
+
+  insertLot(item.food_id, { grams, expiresOn: body.expiresOn });
+  db.prepare('DELETE FROM shopping_items WHERE id = ?').run(item.id);
+
+  return { bought: { name: food.name, unit: food.unit, grams } };
+}

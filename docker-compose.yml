@@ -1,0 +1,23 @@
+services:
+  app:
+    build: .
+    container_name: spesa-app
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - DATA_DIR=/app/data
+      - TZ=Europe/Rome
+    volumes:
+      - ./data:/app/data
+
+  # Tunnel HTTPS verso Cloudflare. Il token si mette nel file .env.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: spesa-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN}
+    depends_on:
+      - app

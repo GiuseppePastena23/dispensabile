@@ -1,0 +1,179 @@
+CREATE TABLE IF NOT EXISTS foods (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  name           TEXT    NOT NULL,
+  brand          TEXT,
+  barcode        TEXT,
+  unit           TEXT    NOT NULL DEFAULT 'g',
+  grams_per_piece REAL,
+  kcal           REAL,
+  protein        REAL,
+  carbs          REAL,
+  sugars         REAL,
+  fat            REAL,
+  saturated_fat  REAL,
+  fiber          REAL,
+  salt           REAL,
+  micros         TEXT,
+  source         TEXT,
+  min_stock      REAL    NOT NULL DEFAULT 0,
+  created_at     TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at     TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS foods_barcode_idx
+  ON foods (barcode) WHERE barcode IS NOT NULL AND barcode <> '';
+
+CREATE TABLE IF NOT EXISTS stock_lots (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  food_id       INTEGER NOT NULL REFERENCES foods (id) ON DELETE CASCADE,
+  grams         REAL    NOT NULL,
+  initial_grams REAL    NOT NULL,
+  expires_on    TEXT,
+  bought_on     TEXT,
+  note          TEXT,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS stock_lots_food_idx ON stock_lots (food_id, expires_on);
+
+-- Ricetta: ingredienti in grammi e resa in grammi (quanto pesa il piatto finito).
+CREATE TABLE IF NOT EXISTS recipes (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT    NOT NULL,
+  note       TEXT,
+  yield_g    REAL    NOT NULL,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS recipe_items (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  recipe_id           INTEGER NOT NULL REFERENCES recipes (id) ON DELETE CASCADE,
+  food_id             INTEGER REFERENCES foods (id) ON DELETE CASCADE,
+  component_recipe_id INTEGER REFERENCES recipes (id) ON DELETE CASCADE,
+  grams               REAL    NOT NULL,
+  CHECK ((food_id IS NOT NULL) <> (component_recipe_id IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS recipe_items_recipe_idx ON recipe_items (recipe_id);
+CREATE INDEX IF NOT EXISTS recipe_items_component_idx ON recipe_items (component_recipe_id);
+
+-- Diario: una riga per ogni componente del pasto.
+CREATE TABLE IF NOT EXISTS diary_entries (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  day         TEXT    NOT NULL,
+  meal        TEXT    NOT NULL,
+  name        TEXT    NOT NULL,
+  source      TEXT    NOT NULL DEFAULT 'manual',
+  food_id     INTEGER REFERENCES foods (id) ON DELETE SET NULL,
+  recipe_id   INTEGER REFERENCES recipes (id) ON DELETE SET NULL,
+  grams       REAL    NOT NULL,
+  consumed_g  REAL    NOT NULL DEFAULT 0,
+  missing_g   REAL    NOT NULL DEFAULT 0,
+  stock_taken TEXT,
+  template_id INTEGER,
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS diary_entries_day_idx ON diary_entries (day, meal);
+
+-- Pasto ricorrente: per ora uno solo, la colazione.
+CREATE TABLE IF NOT EXISTS meal_templates (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT    NOT NULL,
+  meal       TEXT    NOT NULL DEFAULT 'colazione',
+  active     INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS meal_template_items (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  template_id INTEGER NOT NULL REFERENCES meal_templates (id) ON DELETE CASCADE,
+  food_id    INTEGER REFERENCES foods (id) ON DELETE CASCADE,
+  recipe_id  INTEGER REFERENCES recipes (id) ON DELETE CASCADE,
+  grams      REAL    NOT NULL,
+  CHECK ((food_id IS NOT NULL) <> (recipe_id IS NOT NULL))
+);
+
+-- Lista della spesa: le voci nascono da sole dalle soglie e dalle scadenze,
+-- oppure le scrivi a mano (food_id vuoto, name compilato).
+CREATE TABLE IF NOT EXISTS shopping_items (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  food_id    INTEGER REFERENCES foods (id) ON DELETE CASCADE,
+  name       TEXT,
+  origin     TEXT    NOT NULL DEFAULT 'low',
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  CHECK (food_id IS NOT NULL OR name IS NOT NULL)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS shopping_items_food_idx
+  ON shopping_items (food_id) WHERE food_id IS NOT NULL;
+
+-- Acqua: una riga per ogni bicchiere o bottiglia.
+CREATE TABLE IF NOT EXISTS meal_photos (
+  day        TEXT NOT NULL,
+  meal       TEXT NOT NULL,
+  file       TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (day, meal)
+);
+
+CREATE TABLE IF NOT EXISTS water_logs (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  day        TEXT    NOT NULL,
+  ml         REAL    NOT NULL,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS water_logs_day_idx ON water_logs (day);
+
+-- Peso: un valore al giorno.
+CREATE TABLE IF NOT EXISTS weight_logs (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  day        TEXT    NOT NULL UNIQUE,
+  kg         REAL    NOT NULL,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Impostazioni: obiettivo acqua, profilo e target, salvati come JSON.
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+-- Menu proposto per pranzo e cena: una riga per pasto e giorno.
+CREATE TABLE IF NOT EXISTS menu_plans (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  day        TEXT    NOT NULL,
+  meal       TEXT    NOT NULL,
+  items      TEXT    NOT NULL,
+  kcal       REAL    NOT NULL,
+  protein    REAL    NOT NULL,
+  carbs      REAL    NOT NULL,
+  fat        REAL    NOT NULL,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS menu_plans_day_meal_idx ON menu_plans (day, meal);
+
+-- Iscrizioni alle notifiche push: un dispositivo per riga.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  endpoint   TEXT    NOT NULL UNIQUE,
+  p256dh     TEXT    NOT NULL,
+  auth       TEXT    NOT NULL,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Sessioni aperte dopo aver scritto il PIN del blocco.
+CREATE TABLE IF NOT EXISTS sessions (
+  token      TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Segna i giorni in cui la colazione automatica è già stata aggiunta.
+CREATE TABLE IF NOT EXISTS breakfast_runs (
+  day         TEXT PRIMARY KEY,
+  template_id INTEGER,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);

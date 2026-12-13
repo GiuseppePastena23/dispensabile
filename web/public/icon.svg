@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Spesa">
+  <rect width="512" height="512" rx="24" fill="#16160f" />
+  <path d="M256 136c56 0 100 44 100 100s-44 100-100 100-100-44-100-100 44-100 100-100z" fill="#f5f4f0" />
+  <path d="M256 140c-6-28 14-54 46-62 4 28-16 54-46 62z" fill="#f5f4f0" opacity="0.55" />
+  <path d="M234 336h44v52a22 22 0 0 1-44 0z" fill="#f5f4f0" opacity="0.75" />
+</svg>

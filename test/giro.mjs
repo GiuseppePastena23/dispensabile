@@ -1,0 +1,430 @@
+// Giro di prova completo dell'app.
+// Avvia un server su un database temporaneo, prova tutte le API, poi pulisce.
+// Uso: node test/giro.mjs      (oppure: npm test)
+// Con un server già acceso: BASE=http://127.0.0.1:3000 node test/giro.mjs
+// Attenzione: con BASE il test scrive davvero sul quel database.
+
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const esiti = [];
+let server = null;
+let dataDir = null;
+let base = process.env.BASE ?? '';
+
+function check(nome, condizione, dettaglio = '') {
+  esiti.push({ nome, ok: Boolean(condizione), dettaglio });
+  console.log(`${condizione ? 'OK  ' : 'FAIL'} ${nome}${dettaglio ? ` — ${dettaglio}` : ''}`);
+}
+
+async function call(path, init) {
+  const headers = init?.body ? { 'Content-Type': 'application/json' } : {};
+  const response = await fetch(base + path, { ...init, headers });
+  const text = await response.text();
+
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+
+  if (!response.ok) {
+    const error = new Error(`${path} ${response.status} ${text.slice(0, 120)}`);
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+const post = (path, payload = {}) => call(path, { method: 'POST', body: JSON.stringify(payload) });
+const patch = (path, payload = {}) => call(path, { method: 'PATCH', body: JSON.stringify(payload) });
+const del = (path) => call(path, { method: 'DELETE' });
+
+// Controlla che la risposta abbia lo stato atteso, senza fermarsi sugli errori.
+async function closed(path, init, atteso) {
+  const response = await fetch(base + path, {
+    ...init,
+    headers: init?.body ? { 'Content-Type': 'application/json' } : {},
+  });
+  return response.status === atteso ? `stato ${atteso}` : `stato ${response.status} invece di ${atteso}`;
+}
+
+async function startServer() {
+  dataDir = mkdtempSync(join(tmpdir(), 'spesa-giro-'));
+  const port = 3200 + Math.floor(Math.random() * 200);
+  base = `http://127.0.0.1:${port}`;
+
+  server = spawn(process.execPath, [join(root, 'server', 'src', 'index.js')], {
+    env: { ...process.env, PORT: String(port), DATA_DIR: dataDir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let errore = '';
+  server.stderr.on('data', (chunk) => {
+    errore += String(chunk);
+  });
+
+  for (let tentativo = 0; tentativo < 80; tentativo += 1) {
+    try {
+      const response = await fetch(`${base}/api/health`);
+      if (response.ok) return;
+    } catch {
+      // Il server non è ancora pronto.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+
+  throw new Error(`Il server non è partito. ${errore.slice(0, 400)}`);
+}
+
+async function stopServer() {
+  if (server && server.exitCode === null) {
+    await new Promise((resolve) => {
+      const attesa = setTimeout(resolve, 4000);
+      server.once('exit', () => {
+        clearTimeout(attesa);
+        resolve();
+      });
+      server.kill();
+    });
+  }
+
+  if (!dataDir || !existsSync(dataDir)) return;
+
+  // Su Windows il file del database resta occupato per un attimo: riprovo.
+  for (let tentativo = 0; tentativo < 10; tentativo += 1) {
+    try {
+      rmSync(dataDir, { recursive: true, force: true });
+      return;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+  }
+
+  console.log(`Cartella di prova non cancellata: ${dataDir}`);
+}
+
+async function prova() {
+  const oggi = new Date().toLocaleDateString('sv-SE');
+  const ieri = new Date(Date.now() - 86400000).toLocaleDateString('sv-SE');
+
+  // 1. Servizio
+  check('health risponde', (await call('/api/health')).ok === true);
+  const info = await call('/api/info');
+  check('info mostra la cartella dati', typeof info.dataDir === 'string' && info.dataDir.length > 3, info.dataDir);
+
+  // 2. Dispensa
+  const food = await post('/api/foods', {
+    name: 'Riso test',
+    brand: 'Prova',
+    kcal: 350,
+    protein: 7,
+    carbs: 78,
+    fat: 1,
+    gramsPerPiece: 80,
+    purchase: { grams: 1000, expiresOn: oggi },
+  });
+  check('creo alimento con scorta', food.id > 0 && food.stock_g === 1000, `${food.stock_g} g`);
+  check('pezzo salvato', food.grams_per_piece === 80);
+
+  const lista = await call('/api/foods');
+  check('elenco alimenti', Array.isArray(lista) && lista.length >= 1);
+  check('ricerca per nome', (await call('/api/foods?q=riso')).length >= 1);
+
+  const modificato = await patch(`/api/foods/${food.id}`, { name: 'Riso bianco', kcal: 360 });
+  check('modifica alimento', modificato.name === 'Riso bianco' && modificato.kcal === 360);
+
+  const conLotto = await post('/api/stock', { foodId: food.id, grams: 200, expiresOn: oggi });
+  const lotti = conLotto.lots ?? [];
+  check('aggiungo un lotto', conLotto.stock_g === 1200, `${conLotto.stock_g} g`);
+
+  const lottoId = lotti[0]?.id;
+  if (lottoId) {
+    const totale = conLotto.stock_g;
+    const grammiLotto = lotti[0].grams;
+    const cambiato = await patch(`/api/stock/${lottoId}`, { grams: 100 });
+    check('cambio grammi del lotto', cambiato.stock_g === totale - grammiLotto + 100, `${cambiato.stock_g} g`);
+    const tolto = await del(`/api/stock/${lottoId}`);
+    check('tolgo il lotto', tolto.stock_g === totale - grammiLotto, `${tolto.stock_g} g`);
+  }
+
+  const rettifica = await patch(`/api/foods/${food.id}/stock`, { grams: 950 });
+  check('rettifica scorta', rettifica.stock_g === 950, `${rettifica.stock_g} g`);
+
+  // 3. Diario
+  const dopoPasto = await post('/api/diary', { day: oggi, meal: 'pranzo', foodId: food.id, grams: 100 });
+  const voce = dopoPasto.entries.find((entry) => entry.food_id === food.id);
+  check('aggiungo un pasto', Boolean(voce) && voce.grams === 100);
+  check('il pasto scala la dispensa', (await call(`/api/foods/${food.id}`)).stock_g === 850);
+
+  const cambiata = await patch(`/api/diary/${voce.id}`, { grams: 150 });
+  const voce2 = cambiata.entries.find((entry) => entry.food_id === food.id);
+  check('cambio quantità nel diario', voce2?.grams === 150);
+  check('la dispensa segue la nuova quantità', (await call(`/api/foods/${food.id}`)).stock_g === 800);
+  check(
+    'quantità zero rifiutata',
+    (await closed(`/api/diary/${voce2.id}`, { method: 'PATCH', body: JSON.stringify({ grams: 0 }) }, 400)).startsWith(
+      'stato 400',
+    ),
+  );
+
+  const copiato = await post('/api/diary/copy', { from: oggi, to: ieri });
+  check('copio i pasti di ieri', copiato.copied >= 1, `${copiato.copied} voci`);
+
+  const senzaVoce = await del(`/api/diary/${voce2.id}`);
+  check('tolgo il pasto', senzaVoce.entries.every((entry) => entry.id !== voce2.id));
+
+  // 4. Ricette
+  const ricetta = await post('/api/recipes', {
+    name: 'Riso con riso',
+    yieldG: 400,
+    items: [{ foodId: food.id, grams: 200 }],
+  });
+  check('creo ricetta', ricetta.id > 0 && ricetta.yield_g === 400);
+  const cotta = await post(`/api/recipes/${ricetta.id}/cook`);
+  check('cucino la ricetta', cotta.consumed === 200, `consumati ${cotta.consumed} g`);
+  check('la dispensa scende dopo la cottura', (await call(`/api/foods/${food.id}`)).stock_g === 600);
+
+  // 5. Spesa
+  const manuale = await post('/api/shopping', { name: 'Detersivo' });
+  check('aggiungo voce scritta a mano', manuale.added === true);
+  const doppione = await post('/api/shopping', { name: 'detersivo' });
+  check('non duplico la voce a mano', doppione.added === false);
+
+  const scelto = await post('/api/shopping/food', { foodId: food.id });
+  check('aggiungo alimento scelto', scelto.added === true);
+  const voceScelta = scelto.items.find((item) => item.food_id === food.id);
+  check('voce scelta marcata', voceScelta?.origin === 'chosen');
+
+  const comprato = await post(`/api/shopping/${voceScelta.id}/buy`, { grams: 400 });
+  check('compro con i grammi', comprato.bought.grams === 400);
+  check('la dispensa cresce', (await call(`/api/foods/${food.id}`)).stock_g === 1000);
+
+  const daTogliere = (await post('/api/shopping/food', { foodId: food.id })).items.find(
+    (item) => item.food_id === food.id,
+  );
+  const toltaVoce = await del(`/api/shopping/${daTogliere.id}`);
+  check('tolgo una voce scelta', toltaVoce.items.every((item) => item.id !== daTogliere.id));
+
+  // 6. Scorta bassa finisce in lista da sola
+  await patch(`/api/foods/${food.id}`, { minStock: 500 });
+  await patch(`/api/foods/${food.id}/stock`, { grams: 100 });
+  const conBassa = await call('/api/shopping');
+  check(
+    'scorta bassa in lista da sola',
+    conBassa.items.some((item) => item.food_id === food.id && item.origin === 'low'),
+  );
+  await patch(`/api/foods/${food.id}`, { minStock: 0 });
+
+  // 7. Menu
+  await patch('/api/target', { mode: 'manual', manual: { kcal: 2400, protein: 150, carbs: 260, fat: 80 } });
+  const saluteTarget = await call(`/api/health/day/${oggi}`);
+  check('target manuale salvato', saluteTarget.target.active?.kcal === 2400);
+
+  const menu = await post(`/api/menu/${oggi}/generate`, { meal: 'pranzo' });
+  const piano = menu.meals.find((meal) => meal.meal === 'pranzo')?.plan;
+  check(
+    'proposta menu generata',
+    Boolean(piano) && piano.items.length > 0,
+    piano?.items.map((item) => item.name).join(', '),
+  );
+
+  await patch(`/api/foods/${food.id}/stock`, { grams: 0 });
+  const inLista = await post(`/api/menu/${oggi}/shopping`);
+  check('menu in lista spesa', inLista.added >= 1, `aggiunti ${inLista.added}`);
+  await patch(`/api/foods/${food.id}/stock`, { grams: 500 });
+
+  const applicato = await post(`/api/menu/${oggi}/apply`, { meal: 'pranzo' });
+  check('menu aggiunto al diario', applicato.entries.length > 0);
+
+  // 8. Acqua e peso
+  const acqua = await post('/api/water', { ml: 250 });
+  check('aggiungo acqua', acqua.total_ml >= 250, `${acqua.total_ml} ml`);
+  const ultimo = acqua.logs[acqua.logs.length - 1];
+  const senzAcqua = await del(`/api/water/${ultimo.id}`);
+  check('tolgo acqua', senzAcqua.total_ml === acqua.total_ml - ultimo.ml);
+  const acquaImpostata = await patch('/api/water/settings', { goalMl: 2200, glassMl: 200 });
+  check('imposto obiettivo acqua', acquaImpostata.goal_ml === 2200);
+
+  const peso = await post('/api/weight', { kg: 74.5 });
+  check('salvo il peso', peso.latest?.kg === 74.5);
+
+  const salute = await call(`/api/health/day/${oggi}`);
+  check('stato giornata', Boolean(salute.water) && Boolean(salute.target));
+
+  // 9. Statistiche, avvisi, backup
+  const statistiche = await call('/api/stats/week');
+  check('statistiche settimana', statistiche.days >= 1 && statistiche.average.kcal > 0);
+  const avvisi = await patch('/api/notify', { digestTime: '07:15', waterOn: false });
+  check('orario avvisi salvato', avvisi.digestTime === '07:15' && avvisi.waterOn === false);
+  const backup = await fetch(`${base}/api/backup`);
+  check('backup scaricabile', backup.ok && (await backup.arrayBuffer()).byteLength > 0);
+
+  // 10. Foto del piatto
+  const png =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
+  const foto = await post('/api/photos', { day: oggi, meal: 'pranzo', dataUrl: png });
+  check('salvo foto', Boolean(foto.photos.pranzo), foto.photos.pranzo);
+  const scaricata = await fetch(base + foto.photos.pranzo);
+  check('la foto si apre', scaricata.ok && scaricata.headers.get('content-type')?.includes('image'));
+  const elencoFoto = await call(`/api/photos?day=${oggi}`);
+  check('elenco foto', Boolean(elencoFoto.photos.pranzo));
+  const fotoTolta = await del(`/api/photos/${oggi}/pranzo`);
+  check('tolgo la foto', !fotoTolta.photos.pranzo);
+  check(
+    'foto non valida rifiutata',
+    (
+      await closed(
+        '/api/photos',
+        { method: 'POST', body: JSON.stringify({ day: oggi, meal: 'pranzo', dataUrl: 'ciao' }) },
+        400,
+      )
+    ).startsWith('stato 400'),
+  );
+
+  // 11. Colazione automatica
+  const colazione = await call('/api/breakfast');
+  check('template colazione presente', Array.isArray(colazione.items));
+  const conItem = await post('/api/breakfast/items', { foodId: food.id, grams: 60 });
+  check('aggiungo alla colazione', conItem.items.length >= 1);
+  const attiva = await patch('/api/breakfast', { active: true });
+  check('accendo la colazione', attiva.active === true);
+  const applicata = await post('/api/breakfast/apply', { day: oggi });
+  check('colazione applicata', applicata.autoAdded >= 1, `aggiunti ${applicata.autoAdded}`);
+  check(
+    'colazione su un altro giorno rifiutata',
+    (await closed('/api/breakfast/apply', { method: 'POST', body: JSON.stringify({ day: ieri }) }, 400)).startsWith(
+      'stato 400',
+    ),
+  );
+
+  // 12. Errori
+  check('giorno sbagliato rifiutato', (await closed('/api/diary/2026-13-40', {}, 400)).startsWith('stato 400'));
+  check('alimento inesistente 404', (await closed('/api/foods/999999', {}, 404)).startsWith('stato 404'));
+  check(
+    'pasto non valido rifiutato',
+    (
+      await closed(
+        '/api/diary',
+        { method: 'POST', body: JSON.stringify({ day: oggi, meal: 'merenda', foodId: food.id, grams: 10 }) },
+        400,
+      )
+    ).startsWith('stato 400'),
+  );
+
+  // 13. Cancellazione
+  check('elimino alimento', (await closed(`/api/foods/${food.id}`, { method: 'DELETE' }, 204)) === 'stato 204');
+  check(
+    'cancello la ricetta',
+    (await closed(`/api/recipes/${ricetta.id}`, { method: 'DELETE' }, 204)).startsWith('stato 204'),
+  );
+
+  // 14. Blocco con PIN: va per ultimo, perché da qui in poi le API vogliono il cookie.
+  const bloccoIniziale = await call('/api/lock');
+  check('blocco non ancora impostato', bloccoIniziale.set === false && bloccoIniziale.unlocked === true);
+  check(
+    'PIN troppo corto rifiutato',
+    (await closed('/api/lock/setup', { method: 'POST', body: JSON.stringify({ pin: '12' }) }, 400)).startsWith(
+      'stato 400',
+    ),
+  );
+
+  const impostato = await post('/api/lock/setup', { pin: '1234' });
+  check('imposto il PIN', impostato.set === true && impostato.unlocked === true);
+  check('senza PIN la dispensa resta chiusa', (await closed('/api/foods', {}, 401)).startsWith('stato 401'));
+  check(
+    'senza PIN il diario resta chiuso',
+    (await closed(`/api/diary/${oggi}`, {}, 401)).startsWith('stato 401'),
+  );
+  check('senza PIN il backup resta chiuso', (await closed('/api/backup', {}, 401)).startsWith('stato 401'));
+  check(
+    'senza PIN le foto restano chiuse',
+    (await closed('/api/photos/2026-12-12-pranzo.jpg', {}, 401)).startsWith('stato 401'),
+  );
+  if (dataDir) {
+    const pinFile = readFileSync(join(dataDir, 'pin.json'), 'utf8');
+    check('il PIN non è scritto in chiaro', !pinFile.includes('1234') && pinFile.includes('hash'));
+  }
+  check(
+    'secondo PIN rifiutato',
+    (await closed('/api/lock/setup', { method: 'POST', body: JSON.stringify({ pin: '5678' }) }, 400)).startsWith(
+      'stato 400',
+    ),
+  );
+  check('health resta aperto', (await call('/api/health')).ok === true);
+  check(
+    'PIN sbagliato rifiutato',
+    (await closed('/api/lock/login', { method: 'POST', body: JSON.stringify({ pin: '0000' }) }, 401)).startsWith(
+      'stato 401',
+    ),
+  );
+  check(
+    'PIN vuoto rifiutato',
+    (await closed('/api/lock/login', { method: 'POST', body: JSON.stringify({}) }, 401)).startsWith('stato 401'),
+  );
+
+  const entrata = await fetch(`${base}/api/lock/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin: '1234' }),
+  });
+  const setCookie = String(entrata.headers.get('set-cookie') ?? '');
+  const cookie = setCookie.split(';')[0];
+  check('il PIN giusto apre la sessione', entrata.ok && cookie.startsWith('spesa-blocco='));
+  check('il cookie è chiuso al resto della pagina', /HttpOnly/i.test(setCookie) && /SameSite=Lax/i.test(setCookie));
+
+  const conSessione = await fetch(`${base}/api/foods`, { headers: { cookie } });
+  check('con la sessione la dispensa si apre', conSessione.ok, `stato ${conSessione.status}`);
+
+  const statoAperto = await fetch(`${base}/api/lock`, { headers: { cookie } });
+  check('lo stato dice aperto', (await statoAperto.json()).unlocked === true);
+
+  const uscita = await fetch(`${base}/api/lock/logout`, { method: 'POST', headers: { cookie } });
+  check('esci dal blocco', uscita.ok);
+  const dopoUscita = await fetch(`${base}/api/foods`, { headers: { cookie } });
+  check('dopo l\u2019uscita serve di nuovo il PIN', dopoUscita.status === 401, `stato ${dopoUscita.status}`);
+
+  // Il limite vale per tutti i tentativi insieme e non riparte a ogni riavvio.
+  for (let i = 0; i < 10; i += 1) {
+    await fetch(`${base}/api/lock/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: '0000' }),
+    });
+  }
+  check(
+    'troppi tentativi bloccati',
+    (
+      await closed('/api/lock/login', { method: 'POST', body: JSON.stringify({ pin: '1234' }) }, 429)
+    ).startsWith('stato 429'),
+  );
+}
+
+async function main() {
+  const esterno = Boolean(base);
+  if (!esterno) await startServer();
+  console.log(`Provo ${base}${esterno ? ' (database vero!)' : ' (database di prova)'}\n`);
+
+  try {
+    await prova();
+  } catch (error) {
+    check('giro senza interruzioni', false, error.message);
+  } finally {
+    if (!esterno) await stopServer();
+  }
+
+  const falliti = esiti.filter((esito) => !esito.ok);
+  console.log(`\nTotale prove: ${esiti.length} | passate: ${esiti.length - falliti.length} | fallite: ${falliti.length}`);
+  if (falliti.length > 0) {
+    console.log('Problemi:');
+    for (const esito of falliti) console.log(`- ${esito.nome} ${esito.dettaglio}`);
+    process.exitCode = 1;
+  }
+}
+
+main();
