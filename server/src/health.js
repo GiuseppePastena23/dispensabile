@@ -2,7 +2,7 @@ import { db } from './db.js';
 import { readSetting, writeSetting } from './settings.js';
 import { badRequest, checkDay, notFound, round, toNumber, today } from './util.js';
 
-const DEFAULT_WATER = { goalMl: 2000, glassMl: 250, bottleMl: 500 };
+const DEFAULT_WATER = { goalMl: 2000, glassMl: 250, bottleMl: 500, customMl: [330, 750] };
 const DEFAULT_PROFILE = { sex: 'm', age: null, heightCm: null, weightKg: null, activity: 'light', goal: 'maintain' };
 const DEFAULT_TARGET = { mode: 'auto', manual: { kcal: 2000, protein: 120, carbs: 220, fat: 65 } };
 
@@ -22,6 +22,7 @@ export function waterState(day) {
     goal_ml: settings.goalMl,
     glass_ml: settings.glassMl,
     bottle_ml: settings.bottleMl,
+    custom_ml: Array.isArray(settings.customMl) ? settings.customMl : DEFAULT_WATER.customMl,
     logs,
   };
 }
@@ -45,10 +46,20 @@ export function removeWater(id) {
 
 export function saveWaterSettings(body) {
   const current = readSetting('water', DEFAULT_WATER);
+  // Quantità custom: fino a quattro pulsanti in più.
+  let customMl = current.customMl;
+  if (Array.isArray(body.customMl)) {
+    customMl = body.customMl
+      .map((value) => toNumber(value))
+      .filter((value) => value !== null && value > 0 && value <= 5000)
+      .slice(0, 4);
+  }
+
   const next = {
     goalMl: toNumber(body.goalMl) ?? current.goalMl,
     glassMl: toNumber(body.glassMl) ?? current.glassMl,
     bottleMl: toNumber(body.bottleMl) ?? current.bottleMl,
+    customMl,
   };
 
   if (!(next.goalMl > 0) || !(next.glassMl > 0) || !(next.bottleMl > 0)) {

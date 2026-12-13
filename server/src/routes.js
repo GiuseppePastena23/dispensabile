@@ -28,7 +28,7 @@ import { consumeFood, insertFood, insertLot, listFoods, loadFood } from './stock
 import { cookRecipe, deleteRecipe, insertRecipe, listRecipes, loadRecipe, updateRecipe } from './recipes.js';
 import { addFoodItem, addManualItem, buyItem, listShopping, removeItem } from './shopping.js';
 import { addWater, healthState, removeWater, saveTarget, saveWaterSettings, saveWeight } from './health.js';
-import { applyPlan, generatePlan, menuState, menuToShopping } from './menu.js';
+import { applyPlan, generatePlan, menuSettings, menuState, menuToShopping, saveMenuSettings } from './menu.js';
 import { normalizeTags } from './tags.js';
 import { notifySettings, pushState, saveNotifySettings, sendToAll, subscribe, unsubscribe } from './push.js';
 import { deletePhoto, listPhotos, photoPath, savePhoto } from './photos.js';
@@ -456,6 +456,11 @@ export async function routes(app) {
   // --- Menu ---------------------------------------------------------------
 
   app.get('/api/menu/:day', async (request) => menuState(checkDay(request.params.day)));
+
+  // Impostazioni della generazione: pasti accesi, proteine minime e massime.
+  app.get('/api/menu-settings', async () => menuSettings());
+
+  app.patch('/api/menu-settings', async (request) => saveMenuSettings(request.body ?? {}));
 
   app.post('/api/menu/:day/generate', async (request) => {
     const meal = String((request.body ?? {}).meal ?? '');

@@ -1,19 +1,86 @@
 import { db } from './db.js';
-import { addEntry, listDay } from './diary.js';
+import { addEntry, breakfastTemplate, listDay } from './diary.js';
 import { syncShopping } from './shopping.js';
 import { targetState } from './health.js';
+import { readSetting, writeSetting } from './settings.js';
 import { allowedFor, tagsOf } from './tags.js';
-import { badRequest, checkDay, round, toDay } from './util.js';
+import { badRequest, checkDay, round, toDay, toNumber } from './util.js';
 
-const MEALS = ['colazione', 'pranzo', 'cena', 'spuntino'];
+export const MEALS = ['colazione', 'pranzo', 'cena', 'spuntino'];
+
+// Quanto pesa ogni pasto sulla giornata, prima di togliere i pasti spenti.
 const SHARE = { colazione: 0.25, pranzo: 0.35, cena: 0.3, spuntino: 0.1 };
-const REPEAT_LIMIT = 2;
 const REPEAT_DAYS = 7;
+
+// Impostazioni della generazione. Le salva l'utente dalla pagina del menu.
+export const DEFAULT_MENU = {
+  meals: [...MEALS],
+  proteinMin: 30,
+  proteinMax: 40,
+  preferStock: true,
+  useBreakfast: true,
+  maxRepeat: 2,
+};
 
 const DAIRY = /latte|yogurt|yoghurt|kefir|skyr|ricotta|mozzarella|stracchino|philadelphia/i;
 const FRUIT = /mela|banana|pera|arancia|mandarino|kiwi|fragol|uva|pesca|albicocca|prugna|melone|anguria|ananas|frutti di bosco|mirtill|limone/i;
 const NUTS = /mandorle|noci|nocciole|pistacchi|arachidi|anacardi|semi di|cocco/i;
 const BREAD = /pane|fette biscottate|biscotti|cereali|fiocchi|muesli|corn flakes|gallette|cracker/i;
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function roundTo(value, step) {
+  return Math.round(value / step) * step;
+}
+
+function pick(list) {
+  return list[Math.floor(Math.random() * list.length)];
+}
+
+// --- Impostazioni ---------------------------------------------------------
+
+export function menuSettings() {
+  const saved = readSetting('menu', DEFAULT_MENU);
+  const list = Array.isArray(saved.meals) ? saved.meals : MEALS;
+  const meals = MEALS.filter((meal) => list.includes(meal));
+  const proteinMin = clamp(toNumber(saved.proteinMin) ?? DEFAULT_MENU.proteinMin, 0, 200);
+  const proteinMax = clamp(toNumber(saved.proteinMax) ?? DEFAULT_MENU.proteinMax, proteinMin, 300);
+
+  return {
+    meals: meals.length > 0 ? meals : [...MEALS],
+    proteinMin,
+    proteinMax,
+    preferStock: saved.preferStock !== false,
+    useBreakfast: saved.useBreakfast !== false,
+    maxRepeat: clamp(toNumber(saved.maxRepeat) ?? DEFAULT_MENU.maxRepeat, 1, 7),
+  };
+}
+
+export function saveMenuSettings(body) {
+  const current = menuSettings();
+  const list = Array.isArray(body.meals) ? body.meals : current.meals;
+  const meals = MEALS.filter((meal) => list.includes(meal));
+  if (meals.length === 0) throw badRequest('Tieni almeno un pasto');
+
+  const proteinMin = clamp(toNumber(body.proteinMin) ?? current.proteinMin, 0, 200);
+  const proteinMax = clamp(toNumber(body.proteinMax) ?? current.proteinMax, proteinMin, 300);
+
+  const next = {
+    meals,
+    proteinMin,
+    proteinMax,
+    preferStock: body.preferStock === undefined ? current.preferStock : Boolean(body.preferStock),
+    useBreakfast: body.useBreakfast === undefined ? current.useBreakfast : Boolean(body.useBreakfast),
+    maxRepeat: clamp(toNumber(body.maxRepeat) ?? current.maxRepeat, 1, 7),
+  };
+
+  writeSetting('menu', next);
+  return next;
+}
+
+// --- Ruoli degli alimenti -------------------------------------------------
 
 // Che cosa è un alimento, guardando nome e valori.
 function kind(food) {
@@ -46,16 +113,14 @@ function pools(foods, meal) {
   return out;
 }
 
-function pick(list) {
-  return list[Math.floor(Math.random() * list.length)];
-}
-
-function clamp(value, min, max) {
-  return Math.min(max, Math.max(min, value));
-}
-
-function roundTo(value, step) {
-  return Math.round(value / step) * step;
+// Prima la dispensa, poi l'archivio.
+function pickFrom(list, preferStock) {
+  if (list.length === 0) return null;
+  if (preferStock) {
+    const stocked = list.filter((food) => (food.stock_g ?? 0) > 0);
+    if (stocked.length > 0) return pick(stocked);
+  }
+  return pick(list);
 }
 
 function item(food, role, grams) {
@@ -83,84 +148,195 @@ function totals(items) {
   };
 }
 
+// --- Costruzione dei pasti ------------------------------------------------
+
 // Pranzo e cena: proteine, verdura, grassi e carboidrati per arrivare al target.
-function buildMain(pool, targetKcal, targetProtein) {
-  if (pool.protein.length === 0 || pool.carb.length === 0) return null;
+function buildMain(pool, goal, settings) {
+  const protein = pickFrom(pool.protein, settings.preferStock);
+  const carb = pickFrom(pool.carb, settings.preferStock);
+  if (!protein || !carb) return null;
 
   const items = [];
-  const protein = pick(pool.protein);
-  const proteinGrams = clamp(roundTo((targetProtein * 0.6) / ((protein.protein ?? 1) / 100), 10), 60, 300);
+  const proteinGrams = clamp(
+    roundTo((goal.protein * 0.85) / ((protein.protein ?? 1) / 100), 10),
+    60,
+    300,
+  );
   items.push(item(protein, 'protein', proteinGrams));
 
-  if (pool.veg.length > 0) items.push(item(pick(pool.veg), 'veg', 150));
-  if (pool.fat.length > 0) items.push(item(pick(pool.fat), 'fat', 10));
+  const veg = pickFrom(pool.veg, settings.preferStock);
+  if (veg) items.push(item(veg, 'veg', 150));
+
+  const fatFood = pickFrom(pool.fat, settings.preferStock);
+  const fatSoFar = items.reduce((sum, row) => sum + row.fat, 0);
+  if (fatFood && fatSoFar < goal.fat) {
+    const grams = clamp(roundTo((goal.fat - fatSoFar) / ((fatFood.fat ?? 1) / 100), 5), 5, 40);
+    items.push(item(fatFood, 'fat', grams));
+  }
 
   const used = items.reduce((sum, row) => sum + row.kcal, 0);
-  const carb = pick(pool.carb);
-  items.push(item(carb, 'carb', clamp(roundTo((targetKcal - used) / ((carb.kcal ?? 1) / 100), 5), 20, 300)));
+  const carbGrams = clamp(roundTo((goal.kcal - used) / ((carb.kcal ?? 1) / 100), 5), 20, 300);
+  items.push(item(carb, 'carb', carbGrams));
 
   return totals(items);
 }
 
 // Colazione: latticino, frutta e un carboidrato che chiude il conto.
-function buildBreakfast(pool, targetKcal) {
+function buildBreakfast(pool, goal, settings) {
   if (pool.carb.length === 0) return null;
   if (pool.dairy.length === 0 && pool.protein.length === 0) return null;
 
   const items = [];
-  if (pool.dairy.length > 0) {
-    const dairy = pick(pool.dairy);
+  const dairy = pickFrom(pool.dairy, settings.preferStock);
+  if (dairy) {
     const grams = dairy.grams_per_piece
       ? clamp(roundTo(dairy.grams_per_piece, 10), 60, 250)
       : 200;
     items.push(item(dairy, 'dairy', grams));
   } else {
-    items.push(item(pick(pool.protein), 'protein', 100));
+    items.push(item(pickFrom(pool.protein, settings.preferStock), 'protein', 100));
   }
 
-  if (pool.fruit.length > 0) items.push(item(pick(pool.fruit), 'fruit', 150));
-  if (pool.nuts.length > 0) items.push(item(pick(pool.nuts), 'nuts', 10));
+  const fruit = pickFrom(pool.fruit, settings.preferStock);
+  if (fruit) items.push(item(fruit, 'fruit', 150));
+
+  const nuts = pickFrom(pool.nuts, settings.preferStock);
+  if (nuts) items.push(item(nuts, 'nuts', 10));
 
   const used = items.reduce((sum, row) => sum + row.kcal, 0);
-  const carb = pick(pool.carb);
-  items.push(item(carb, 'carb', clamp(roundTo((targetKcal - used) / ((carb.kcal ?? 1) / 100), 5), 20, 200)));
+  const carb = pickFrom(pool.carb, settings.preferStock);
+  const carbGrams = clamp(roundTo((goal.kcal - used) / ((carb.kcal ?? 1) / 100), 5), 20, 200);
+  items.push(item(carb, 'carb', carbGrams));
 
   return totals(items);
 }
 
 // Spuntino: una cosa sola, leggera.
-function buildSnack(pool, targetKcal) {
+function buildSnack(pool, goal, settings) {
   const items = [];
 
-  if (pool.fruit.length > 0) {
-    const fruit = pick(pool.fruit);
-    items.push(item(fruit, 'fruit', clamp(roundTo(targetKcal / ((fruit.kcal ?? 1) / 100), 10), 50, 300)));
-  } else if (pool.dairy.length > 0) {
-    const dairy = pick(pool.dairy);
-    items.push(item(dairy, 'dairy', clamp(roundTo(targetKcal / ((dairy.kcal ?? 1) / 100), 10), 50, 300)));
-  } else if (pool.nuts.length > 0) {
-    const nuts = pick(pool.nuts);
-    items.push(item(nuts, 'nuts', clamp(roundTo(targetKcal / ((nuts.kcal ?? 1) / 100), 5), 10, 60)));
-  } else if (pool.carb.length > 0) {
-    const carb = pick(pool.carb);
-    items.push(item(carb, 'carb', clamp(roundTo(targetKcal / ((carb.kcal ?? 1) / 100), 5), 20, 150)));
+  const fruit = pickFrom(pool.fruit, settings.preferStock);
+  if (fruit) {
+    items.push(item(fruit, 'fruit', clamp(roundTo(goal.kcal / ((fruit.kcal ?? 1) / 100), 10), 50, 300)));
   } else {
-    return null;
+    const dairy = pickFrom(pool.dairy, settings.preferStock);
+    if (dairy) {
+      items.push(item(dairy, 'dairy', clamp(roundTo(goal.kcal / ((dairy.kcal ?? 1) / 100), 10), 50, 300)));
+    } else {
+      const nuts = pickFrom(pool.nuts, settings.preferStock);
+      if (nuts) {
+        items.push(item(nuts, 'nuts', clamp(roundTo(goal.kcal / ((nuts.kcal ?? 1) / 100), 5), 10, 60)));
+      } else {
+        const carb = pickFrom(pool.carb, settings.preferStock);
+        if (!carb) return null;
+        items.push(item(carb, 'carb', clamp(roundTo(goal.kcal / ((carb.kcal ?? 1) / 100), 5), 20, 150)));
+      }
+    }
   }
 
   // Con la frutta da sola non arrivo al target: aggiungo yogurt o altra frutta.
   const used = items.reduce((sum, row) => sum + row.kcal, 0);
-  if (used < targetKcal * 0.75) {
+  if (used < goal.kcal * 0.75) {
     const extra = [...pool.dairy, ...pool.fruit].find(
       (food) => !items.some((row) => row.foodId === food.id),
     );
     if (extra) {
-      const grams = clamp(roundTo((targetKcal - used) / ((extra.kcal ?? 1) / 100), 10), 10, 200);
+      const grams = clamp(roundTo((goal.kcal - used) / ((extra.kcal ?? 1) / 100), 10), 10, 200);
       items.push(item(extra, kind(extra) ?? 'extra', grams));
     }
   }
 
   return totals(items);
+}
+
+// Quanto è lontano un piano dal target. Più basso è, meglio è.
+function score(plan, goal, settings, meal) {
+  const kcalErr = Math.abs(plan.kcal - goal.kcal) / Math.max(goal.kcal, 1);
+  const fatErr = Math.abs(plan.fat - goal.fat) / Math.max(goal.fat, 1);
+
+  let proteinErr;
+  if (meal === 'pranzo' || meal === 'cena') {
+    if (plan.protein < settings.proteinMin) {
+      proteinErr = (settings.proteinMin - plan.protein) / Math.max(settings.proteinMin, 1);
+    } else if (plan.protein > settings.proteinMax) {
+      proteinErr = (plan.protein - settings.proteinMax) / Math.max(settings.proteinMax, 1);
+    } else {
+      proteinErr = 0;
+    }
+  } else {
+    proteinErr = Math.abs(plan.protein - goal.protein) / Math.max(goal.protein, 1);
+  }
+
+  return kcalErr + fatErr * 0.6 + proteinErr * 1.5;
+}
+
+// --- Target dei pasti -----------------------------------------------------
+
+function shares(meals) {
+  const total = meals.reduce((sum, meal) => sum + SHARE[meal], 0) || 1;
+  const out = {};
+  for (const meal of meals) out[meal] = SHARE[meal] / total;
+  return out;
+}
+
+// Calorie della colazione automatica, se è accesa.
+function breakfastKcal() {
+  const template = breakfastTemplate();
+  if (!template.active) return 0;
+  return template.items.reduce((sum, item) => sum + (item.macros?.kcal ?? 0), 0);
+}
+
+function mealTargets(meal, settings, target) {
+  const share = shares(settings.meals);
+  let kcal = target.kcal * (share[meal] ?? 0);
+  let protein = target.protein * (share[meal] ?? 0);
+  let fat = target.fat * (share[meal] ?? 0);
+
+  // La colazione automatica è già nel diario: il resto si divide su meno calorie.
+  const auto = settings.useBreakfast && settings.meals.includes('colazione') ? breakfastKcal() : 0;
+  if (auto > 0 && meal !== 'colazione') {
+    const others = settings.meals.filter((item) => item !== 'colazione');
+    const otherShare = shares(others)[meal] ?? 0;
+    const rest = Math.max(target.kcal - auto, target.kcal * 0.35);
+    kcal = rest * otherShare;
+    protein = target.protein * otherShare;
+    fat = target.fat * otherShare;
+  }
+
+  if (meal === 'pranzo' || meal === 'cena') {
+    protein = clamp(protein, settings.proteinMin, settings.proteinMax);
+  }
+
+  return { kcal: Math.round(kcal), protein: Math.round(protein), fat: Math.round(fat) };
+}
+
+// --- Stato del menu -------------------------------------------------------
+
+export function menuState(day) {
+  const target = targetState().active;
+  const settings = menuSettings();
+  const rows = db.prepare('SELECT * FROM menu_plans WHERE day = ?').all(day);
+  const byMeal = new Map(rows.map((row) => [row.meal, row]));
+  const auto = settings.useBreakfast ? breakfastKcal() : 0;
+
+  return {
+    day,
+    target,
+    settings,
+    breakfast_kcal: Math.round(auto),
+    meals: MEALS.map((meal) => {
+      const row = byMeal.get(meal);
+      const goal = target ? mealTargets(meal, settings, target) : null;
+      return {
+        meal,
+        enabled: settings.meals.includes(meal),
+        target_kcal: goal ? (meal === 'colazione' && auto > 0 ? Math.round(auto) : goal.kcal) : null,
+        target_protein: goal ? goal.protein : null,
+        target_fat: goal ? goal.fat : null,
+        plan: row ? { ...row, items: JSON.parse(row.items) } : null,
+      };
+    }),
+  };
 }
 
 // Quante volte un alimento è già uscito in quel pasto negli ultimi giorni.
@@ -179,54 +355,58 @@ function recentUse() {
   return counts;
 }
 
-export function menuState(day) {
-  const target = targetState().active;
-  const rows = db.prepare('SELECT * FROM menu_plans WHERE day = ?').all(day);
-  const byMeal = new Map(rows.map((row) => [row.meal, row]));
-
-  return {
-    day,
-    target,
-    meals: MEALS.map((meal) => {
-      const row = byMeal.get(meal);
-      return {
-        meal,
-        target_kcal: target ? Math.round(target.kcal * SHARE[meal]) : null,
-        plan: row ? { ...row, items: JSON.parse(row.items) } : null,
-      };
-    }),
-  };
-}
-
 export function generatePlan(day, meal) {
   checkDay(day);
   if (!MEALS.includes(meal)) throw badRequest('Pasto non valido');
 
+  const settings = menuSettings();
+  if (!settings.meals.includes(meal)) {
+    throw badRequest('Questo pasto è spento nelle impostazioni del menu');
+  }
+
   const target = targetState().active;
   if (!target) throw badRequest('Imposta prima l\'obiettivo giornaliero nelle impostazioni');
 
-  const targetKcal = Math.round(target.kcal * SHARE[meal]);
-  const targetProtein = Math.round(target.protein * SHARE[meal]);
+  const goal = mealTargets(meal, settings, target);
 
-  const foods = db.prepare('SELECT * FROM foods WHERE kcal IS NOT NULL AND kcal > 0').all();
-  const inStock = new Set(
-    db.prepare('SELECT food_id FROM stock_lots WHERE grams > 0 GROUP BY food_id').all().map((row) => row.food_id),
-  );
-  const stocked = foods.filter((food) => inStock.has(food.id));
-  const base = stocked.length >= 6 ? stocked : foods;
+  const foods = db
+    .prepare(`
+      SELECT f.*, COALESCE(s.total, 0) AS stock_g
+      FROM foods f
+      LEFT JOIN (
+        SELECT food_id, SUM(grams) AS total FROM stock_lots WHERE grams > 0 GROUP BY food_id
+      ) s ON s.food_id = f.id
+      WHERE f.kcal IS NOT NULL AND f.kcal > 0
+    `)
+    .all();
 
   // Prima scelgo alimenti non usciti troppo spesso in questo pasto.
   const counts = recentUse();
-  const fresh = base.filter((food) => (counts.get(`${meal}:${food.id}`) ?? 0) < REPEAT_LIMIT);
-  const source = fresh.length >= 4 ? fresh : base;
+  const fresh = foods.filter((food) => (counts.get(`${meal}:${food.id}`) ?? 0) < settings.maxRepeat);
+  const source = fresh.length >= 4 ? fresh : foods;
 
   const pool = pools(source, meal);
-  let plan = null;
-  if (meal === 'colazione') plan = buildBreakfast(pool, targetKcal);
-  else if (meal === 'spuntino') plan = buildSnack(pool, targetKcal);
-  else plan = buildMain(pool, targetKcal, targetProtein);
 
-  if (!plan) {
+  let best = null;
+  let bestScore = Infinity;
+  for (let attempt = 0; attempt < 18; attempt += 1) {
+    const plan =
+      meal === 'colazione'
+        ? buildBreakfast(pool, goal, settings)
+        : meal === 'spuntino'
+          ? buildSnack(pool, goal, settings)
+          : buildMain(pool, goal, settings);
+    if (!plan) continue;
+
+    const value = score(plan, goal, settings, meal);
+    if (value < bestScore) {
+      best = plan;
+      bestScore = value;
+    }
+    if (bestScore <= 0.15) break;
+  }
+
+  if (!best) {
     const reason =
       meal === 'spuntino'
         ? 'Servono frutta, yogurt o frutta secca per lo spuntino'
@@ -242,7 +422,7 @@ export function generatePlan(day, meal) {
     ON CONFLICT(day, meal) DO UPDATE SET
       items = excluded.items, kcal = excluded.kcal, protein = excluded.protein,
       carbs = excluded.carbs, fat = excluded.fat, created_at = datetime('now')
-  `).run(day, meal, JSON.stringify(plan.items), plan.kcal, plan.protein, plan.carbs, plan.fat);
+  `).run(day, meal, JSON.stringify(best.items), best.kcal, best.protein, best.carbs, best.fat);
 
   return { ...menuState(day), generated: meal };
 }
