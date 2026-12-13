@@ -23,6 +23,15 @@ app.addHook('onSend', async (request, reply, payload) => {
   return payload;
 });
 
+// Il tunnel espone solo le API. Se una richiesta arriva da Cloudflare (header cf-ray)
+// e non è /api, rispondo 404: il sito resta raggiungibile solo in rete locale.
+app.addHook('onRequest', async (request, reply) => {
+  const viaCloudflare = Boolean(request.headers['cf-ray']);
+  if (viaCloudflare && !request.url.startsWith('/api/')) {
+    return reply.code(404).send({ error: 'Rotta non trovata' });
+  }
+});
+
 app.setErrorHandler((error, request, reply) => {
   const status = error.statusCode ?? 500;
   if (status >= 500) request.log.error(error);

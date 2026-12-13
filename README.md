@@ -53,6 +53,21 @@ Ogni alimento ha dei tag: `colazione`, `pranzo`, `cena`, `spuntino`. Senza tag v
 Il menu generato (dalla pagina **Menu del giorno**) usa solo prodotti, mai ricette, e per ogni pasto sceglie alimenti con il tag giusto: la colazione non prende la pasta, il pranzo non prende i biscotti.
 I tag si propongono da soli dal nome del prodotto e si cambiano dalla dispensa, sotto **Va bene per**.
 
+## Dominio e tunnel: solo API da fuori
+
+Il sito resta in rete locale. Da fuori esponi solo le API, così l'app Android funziona anche in mobilità.
+
+1. Metti il dominio su Cloudflare (nameserver Cloudflare).
+2. Crea un tunnel e aggiungi un solo public hostname:
+   - hostname: `api.greenbottle.online`
+   - path: `^/api/.*`
+   - service: `http://app:3000` con Docker, oppure `http://localhost:3000`
+3. Nell'app, Impostazioni → Indirizzo del server: `https://api.greenbottle.online`.
+
+Il server rifiuta con 404 ogni richiesta non `/api` che arriva da Cloudflare (header `cf-ray`), anche se la regola del tunnel è sbagliata.
+
+Sicurezza: il PIN protegge tutte le API tranne `/api/lock` e `/api/health`. Dopo 10 PIN sbagliati in 15 minuti il blocco aspetta. Usa un PIN lungo. Non esporre la UI: da fuori serve solo l'app.
+
 ## Accesso da fuori con Cloudflare Tunnel
 
 1. Entra in Cloudflare Zero Trust, sezione **Networks > Tunnels**, e crea un tunnel.
