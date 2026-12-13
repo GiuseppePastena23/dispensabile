@@ -93,14 +93,17 @@ export function insertFood(body) {
 
 export function insertLot(foodId, body) {
   const grams = toNumber(body.grams);
-  if (grams === null || grams <= 0) throw badRequest('Inserisci i grammi acquistati');
+  if (grams === null || grams < 0) throw badRequest('Inserisci i grammi');
+  if (grams === 0) throw badRequest('Inserisci i grammi acquistati');
+
+  const initial = toNumber(body.initialGrams) ?? grams;
 
   const info = db
     .prepare(`
       INSERT INTO stock_lots (food_id, grams, initial_grams, expires_on, bought_on, note)
       VALUES (?, ?, ?, ?, ?, ?)
     `)
-    .run(foodId, grams, grams, toText(body.expiresOn), toText(body.boughtOn) ?? today(), toText(body.note));
+    .run(foodId, grams, initial, toText(body.expiresOn), toText(body.boughtOn) ?? today(), toText(body.note));
 
   return Number(info.lastInsertRowid);
 }
