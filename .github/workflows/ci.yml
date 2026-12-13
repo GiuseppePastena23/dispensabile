@@ -47,6 +47,7 @@ jobs:
           context: .
           platforms: linux/arm64
           push: true
+          # Il nome dell'immagine deve essere tutto minuscolo.
           tags: |
-            ghcr.io/${{ github.repository }}:latest
-            ghcr.io/${{ github.repository }}:${{ github.sha }}
+            ghcr.io/giuseppepastena23/dispensabile:latest
+            ghcr.io/giuseppepastena23/dispensabile:${{ github.sha }}
