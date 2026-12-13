@@ -142,8 +142,7 @@ export function listRecipes() {
 }
 
 function normalizeItems(recipeId, items) {
-  if (!Array.isArray(items) || items.length === 0) throw badRequest('Aggiungi almeno un ingrediente');
-
+  if (!Array.isArray(items)) items = [];
   return items.map((item) => {
     const grams = toNumber(item.grams);
     if (grams === null || grams <= 0) throw badRequest('Ogni ingrediente deve avere i grammi');
@@ -176,9 +175,9 @@ function writeItems(recipeId, rows) {
 export function insertRecipe(body) {
   const name = toText(body.name);
   if (!name) throw badRequest('Il nome è obbligatorio');
-  const yieldG = toNumber(body.yieldG);
-  if (yieldG === null || yieldG <= 0) throw badRequest('Inserisci la resa in grammi');
   const rows = normalizeItems(null, body.items);
+  let yieldG = toNumber(body.yieldG);
+  if (yieldG === null || yieldG <= 0) yieldG = rows.reduce((sum, row) => sum + (row.grams ?? 0), 0) || 100;
 
   db.exec('BEGIN');
   try {
@@ -200,15 +199,15 @@ export function updateRecipe(id, body) {
   if (!recipe) throw notFound('Ricetta non trovata');
 
   const name = toText(body.name) ?? recipe.name;
-  const yieldG = body.yieldG === undefined ? recipe.yield_g : toNumber(body.yieldG);
-  if (yieldG === null || yieldG <= 0) throw badRequest('Inserisci la resa in grammi');
-  const note = body.note === undefined ? recipe.note : toText(body.note);
   const rows = body.items === undefined ? null : normalizeItems(recipe.id, body.items);
+  const yieldG = body.yieldG === undefined ? recipe.yield_g : (toNumber(body.yieldG) ?? recipe.yield_g);
+  const finalYield = yieldG > 0 ? yieldG : ((rows ? rows.reduce((sum, row) => sum + (row.grams ?? 0), 0) : 0) || recipe.yield_g);
+  const note = body.note === undefined ? recipe.note : toText(body.note);
 
   db.exec('BEGIN');
   try {
     db.prepare("UPDATE recipes SET name = ?, note = ?, yield_g = ?, updated_at = datetime('now') WHERE id = ?")
-      .run(name, note, yieldG, recipe.id);
+      .run(name, note, finalYield, recipe.id);
     if (rows) writeItems(recipe.id, rows);
     db.exec('COMMIT');
   } catch (error) {
