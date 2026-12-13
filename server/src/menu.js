@@ -203,7 +203,7 @@ export function generatePlan(day, meal) {
   if (!MEALS.includes(meal)) throw badRequest('Pasto non valido');
 
   const target = targetState().active;
-  if (!target) throw badRequest('Imposta prima il target in Peso e target');
+  if (!target) throw badRequest('Imposta prima l\'obiettivo giornaliero nelle impostazioni');
 
   const targetKcal = Math.round(target.kcal * SHARE[meal]);
   const targetProtein = Math.round(target.protein * SHARE[meal]);
