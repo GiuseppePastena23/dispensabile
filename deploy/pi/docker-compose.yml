@@ -1,13 +1,16 @@
 # Backend sul Raspberry. L'immagine arriva da GHCR (CI su GitHub).
 # Uso: docker compose up -d   (serve .env con TUNNEL_TOKEN)
+#
+# Tutti e due i container usano la rete del Raspberry. Così la porta 3000
+# è davvero in ascolto e la route del tunnel (http://127.0.0.1:3000) arriva al server.
 services:
   app:
     image: ghcr.io/giuseppepastena23/dispensabile:latest
     container_name: spesa-app
     restart: unless-stopped
-    ports:
-      - "3000:3000"
+    network_mode: host
     environment:
+      - PORT=3000
       - DATA_DIR=/app/data
       - TZ=Europe/Rome
       - WEB_DIST=/app/flutter-web
@@ -15,8 +18,6 @@ services:
       - ./data:/app/data
       - ./flutter-web:/app/flutter-web:ro
 
-  # La route del tunnel è http://127.0.0.1:3000: con host network
-  # cloudflared vede la porta 3000 del Raspberry.
   cloudflared:
     image: cloudflare/cloudflared:latest
     container_name: spesa-tunnel
