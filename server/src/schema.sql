@@ -165,10 +165,30 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   created_at TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
--- Sessioni aperte dopo aver scritto il PIN del blocco.
-CREATE TABLE IF NOT EXISTS sessions (
-  token      TEXT PRIMARY KEY,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+-- Account: l'amministratore e l'utente che usa l'app.
+CREATE TABLE IF NOT EXISTS users (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  username   TEXT    NOT NULL UNIQUE,
+  salt       TEXT    NOT NULL,
+  hash       TEXT    NOT NULL,
+  role       TEXT    NOT NULL DEFAULT 'user',
+  active     INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Gettoni brevi per le richieste: 15 minuti.
+CREATE TABLE IF NOT EXISTS access_tokens (
+  token      TEXT    PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL
+);
+
+-- Gettoni lunghi per rinnovare l'accesso: 30 giorni.
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+  token      TEXT    PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
 -- Segna i giorni in cui la colazione automatica è già stata aggiunta.

@@ -6,17 +6,23 @@ import { lookupBarcode, searchProducts } from './off.js';
 import { weekStats } from './stats.js';
 import { badRequest, toDay, toNumber, toText } from './util.js';
 import {
-  clearCookie,
+  accessUser,
+  checkPassword,
   clearFailures,
-  closeSession,
-  cookieHeader,
-  lockIsSet,
+  createUser,
+  deleteUser,
+  issueTokens,
+  listSessions,
+  listUsers,
   noteFailure,
-  sessionOk,
-  setPin,
+  refreshTokens,
+  revokeRefresh,
+  revokeSession,
+  setActive,
+  setPassword,
   tooMany,
   tokenFrom,
-  unlock,
+  usersCount,
 } from './auth.js';
 import { consumeFood, insertFood, insertLot, listFoods, loadFood } from './stock.js';
 import { cookRecipe, deleteRecipe, insertRecipe, listRecipes, loadRecipe, updateRecipe } from './recipes.js';
@@ -49,48 +55,96 @@ function checkDay(value) {
 export async function routes(app) {
   ensureTemplate();
 
-  // Con un PIN impostato, il resto delle API risponde solo a chi ha la sessione.
+  // Le API rispondono solo a chi ha un access token valido.
   app.addHook('onRequest', async (request, reply) => {
     const url = String(request.url ?? '');
     if (!url.startsWith('/api/')) return;
-    if (url.startsWith('/api/lock') || url === '/api/health') return;
-    if (!lockIsSet()) return;
-    if (sessionOk(tokenFrom(request))) return;
-    return reply.code(401).send({ error: 'App bloccata: inserisci il PIN' });
-  });
+    const percorso = url.split('?')[0];
+    const aperte = [
+      '/api/auth/state',
+      '/api/auth/setup',
+      '/api/auth/login',
+      '/api/auth/refresh',
+      '/api/auth/logout',
+      '/api/health',
+    ];
+    if (aperte.includes(percorso)) return;
 
-  app.get('/api/lock', async (request) => ({
-    set: lockIsSet(),
-    unlocked: !lockIsSet() || sessionOk(tokenFrom(request)),
-  }));
+    const user = accessUser(tokenFrom(request));
+    if (!user) return reply.code(401).send({ error: 'Accesso scaduto: entra di nuovo' });
+    request.user = user;
 
-  // Il primo PIN si sceglie da qui. Se c'è già un PIN, il server rifiuta.
-  app.post('/api/lock/setup', async (request, reply) => {
-    if (lockIsSet()) throw badRequest('Il PIN c\u2019\u00e8 gi\u00e0');
-    const pin = String((request.body ?? {}).pin ?? '');
-    setPin(pin);
-    clearFailures();
-    const token = unlock(pin);
-    return reply.header('Set-Cookie', cookieHeader(token, request)).send({ set: true, unlocked: true });
-  });
-
-  app.post('/api/lock/login', async (request, reply) => {
-    if (tooMany()) return reply.code(429).send({ error: 'Troppi tentativi. Riprova tra 15 minuti.' });
-    if (!lockIsSet()) throw badRequest('Prima scegli un PIN');
-
-    const token = unlock((request.body ?? {}).pin);
-    if (!token) {
-      noteFailure();
-      return reply.code(401).send({ error: 'PIN sbagliato' });
+    // L'amministrazione si usa solo dal sito in casa, mai dal tunnel.
+    if (url.startsWith('/api/admin')) {
+      if (request.headers['cf-ray']) return reply.code(404).send({ error: 'Rotta non trovata' });
+      if (user.role !== 'admin') return reply.code(403).send({ error: 'Solo l\u2019amministratore' });
     }
-
-    clearFailures();
-    return reply.header('Set-Cookie', cookieHeader(token, request)).send({ set: true, unlocked: true });
   });
 
-  app.post('/api/lock/logout', async (request, reply) => {
-    closeSession(tokenFrom(request));
-    return reply.header('Set-Cookie', clearCookie(request)).send({ set: lockIsSet(), unlocked: false });
+  app.get('/api/auth/state', async () => ({ setup: usersCount() > 0 }));
+
+  // Il primo account è l'amministratore. Si crea solo se non c'è nessuno.
+  app.post('/api/auth/setup', async (request) => {
+    if (usersCount() > 0) throw badRequest('L\u2019amministratore c\u2019è già');
+    const body = request.body ?? {};
+    const user = createUser({ username: body.username, password: body.password, role: 'admin' });
+    clearFailures();
+    return issueTokens(user);
+  });
+
+  app.post('/api/auth/login', async (request, reply) => {
+    if (tooMany()) return reply.code(429).send({ error: 'Troppi tentativi. Riprova tra 15 minuti.' });
+    const body = request.body ?? {};
+    const user = checkPassword(body.username, body.password);
+    if (!user) {
+      noteFailure();
+      return reply.code(401).send({ error: 'Nome utente o password sbagliati' });
+    }
+    clearFailures();
+    return issueTokens(user);
+  });
+
+  app.post('/api/auth/refresh', async (request, reply) => {
+    const tokens = refreshTokens((request.body ?? {}).refresh);
+    if (!tokens) return reply.code(401).send({ error: 'Sessione scaduta: entra di nuovo' });
+    return tokens;
+  });
+
+  app.post('/api/auth/logout', async (request) => {
+    revokeRefresh((request.body ?? {}).refresh);
+    return { ok: true };
+  });
+
+  app.get('/api/auth/me', async (request) => ({ user: request.user }));
+
+  // Amministrazione: utenti e sessioni. Solo dalla rete locale.
+  app.get('/api/admin/users', async () => ({ users: listUsers() }));
+
+  app.post('/api/admin/users', async (request) => {
+    const body = request.body ?? {};
+    return { user: createUser({ username: body.username, password: body.password, role: body.role }) };
+  });
+
+  app.patch('/api/admin/users/:id', async (request) => {
+    const id = Number(request.params.id);
+    const body = request.body ?? {};
+    if (body.password) setPassword(id, body.password);
+    if (typeof body.active === 'boolean') setActive(id, body.active);
+    return { users: listUsers() };
+  });
+
+  app.delete('/api/admin/users/:id', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (id === request.user.id) throw badRequest('Non puoi cancellare il tuo account');
+    deleteUser(id);
+    return reply.code(204).send();
+  });
+
+  app.get('/api/admin/sessions', async () => ({ sessions: listSessions() }));
+
+  app.delete('/api/admin/sessions/:id', async (request, reply) => {
+    revokeSession(request.params.id);
+    return reply.code(204).send();
   });
 
   app.get('/api/health', async () => ({ ok: true, date: toDay() }));

@@ -5,7 +5,7 @@
 // Attenzione: con BASE il test scrive davvero sul quel database.
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,15 +15,22 @@ const esiti = [];
 let server = null;
 let dataDir = null;
 let base = process.env.BASE ?? '';
+let token = '';
+let refresh = '';
 
 function check(nome, condizione, dettaglio = '') {
   esiti.push({ nome, ok: Boolean(condizione), dettaglio });
   console.log(`${condizione ? 'OK  ' : 'FAIL'} ${nome}${dettaglio ? ` — ${dettaglio}` : ''}`);
 }
 
-async function call(path, init) {
+function headersFor(init) {
   const headers = init?.body ? { 'Content-Type': 'application/json' } : {};
-  const response = await fetch(base + path, { ...init, headers });
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return { ...headers, ...(init?.headers ?? {}) };
+}
+
+async function call(path, init) {
+  const response = await fetch(base + path, { ...init, headers: headersFor(init) });
   const text = await response.text();
 
   let data = null;
@@ -47,10 +54,7 @@ const del = (path) => call(path, { method: 'DELETE' });
 
 // Controlla che la risposta abbia lo stato atteso, senza fermarsi sugli errori.
 async function closed(path, init, atteso) {
-  const response = await fetch(base + path, {
-    ...init,
-    headers: init?.body ? { 'Content-Type': 'application/json' } : {},
-  });
+  const response = await fetch(base + path, { ...init, headers: headersFor(init) });
   return response.status === atteso ? `stato ${atteso}` : `stato ${response.status} invece di ${atteso}`;
 }
 
@@ -112,6 +116,35 @@ async function stopServer() {
 async function prova() {
   const oggi = new Date().toLocaleDateString('sv-SE');
   const ieri = new Date(Date.now() - 86400000).toLocaleDateString('sv-SE');
+
+  // 0. Accesso: prima di tutto creo l'amministratore.
+  check('nessun account all\u2019inizio', (await call('/api/auth/state')).setup === false);
+  check('senza accesso la dispensa è chiusa', (await closed('/api/foods', {}, 401)).startsWith('stato 401'));
+  check(
+    'password corta rifiutata',
+    (
+      await closed(
+        '/api/auth/setup',
+        { method: 'POST', body: JSON.stringify({ username: 'admin', password: 'corta' }) },
+        400,
+      )
+    ).startsWith('stato 400'),
+  );
+  const primo = await post('/api/auth/setup', { username: 'admin', password: 'password-lunga' });
+  token = primo.access;
+  refresh = primo.refresh;
+  check('amministratore creato', Boolean(token) && primo.user.role === 'admin');
+  check('accesso breve', primo.expiresIn === 900, `${primo.expiresIn} s`);
+  check(
+    'secondo amministratore rifiutato',
+    (
+      await closed(
+        '/api/auth/setup',
+        { method: 'POST', body: JSON.stringify({ username: 'altro', password: 'password-lunga' }) },
+        400,
+      )
+    ).startsWith('stato 400'),
+  );
 
   // 1. Servizio
   check('health risponde', (await call('/api/health')).ok === true);
@@ -314,7 +347,7 @@ async function prova() {
   check('statistiche settimana', statistiche.days >= 1 && statistiche.average.kcal > 0);
   const avvisi = await patch('/api/notify', { digestTime: '07:15', waterOn: false });
   check('orario avvisi salvato', avvisi.digestTime === '07:15' && avvisi.waterOn === false);
-  const backup = await fetch(`${base}/api/backup`);
+  const backup = await fetch(`${base}/api/backup`, { headers: { Authorization: `Bearer ${token}` } });
   check('backup scaricabile', backup.ok && (await backup.arrayBuffer()).byteLength > 0);
 
   // 10. Foto del piatto
@@ -322,7 +355,7 @@ async function prova() {
     'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
   const foto = await post('/api/photos', { day: oggi, meal: 'pranzo', dataUrl: png });
   check('salvo foto', Boolean(foto.photos.pranzo), foto.photos.pranzo);
-  const scaricata = await fetch(base + foto.photos.pranzo);
+  const scaricata = await fetch(base + foto.photos.pranzo, { headers: { Authorization: `Bearer ${token}` } });
   check('la foto si apre', scaricata.ok && scaricata.headers.get('content-type')?.includes('image'));
   const elencoFoto = await call(`/api/photos?day=${oggi}`);
   check('elenco foto', Boolean(elencoFoto.photos.pranzo));
@@ -376,83 +409,88 @@ async function prova() {
     (await closed(`/api/recipes/${ricetta.id}`, { method: 'DELETE' }, 204)).startsWith('stato 204'),
   );
 
-  // 14. Blocco con PIN: va per ultimo, perché da qui in poi le API vogliono il cookie.
-  const bloccoIniziale = await call('/api/lock');
-  check('blocco non ancora impostato', bloccoIniziale.set === false && bloccoIniziale.unlocked === true);
+  // 14. Accesso: login, refresh, utenti e sessioni.
   check(
-    'PIN troppo corto rifiutato',
-    (await closed('/api/lock/setup', { method: 'POST', body: JSON.stringify({ pin: '12' }) }, 400)).startsWith(
-      'stato 400',
-    ),
+    'password sbagliata rifiutata',
+    (
+      await closed(
+        '/api/auth/login',
+        { method: 'POST', body: JSON.stringify({ username: 'admin', password: 'sbagliata' }) },
+        401,
+      )
+    ).startsWith('stato 401'),
+  );
+  const entrata = await post('/api/auth/login', { username: 'admin', password: 'password-lunga' });
+  check('login con password giusta', Boolean(entrata.access) && Boolean(entrata.refresh));
+  const chiSono = await call('/api/auth/me');
+  check('il server dice chi sono', chiSono.user?.username === 'admin', chiSono.user?.username);
+
+  const rinnovato = await post('/api/auth/refresh', { refresh: entrata.refresh });
+  check('il refresh dà un access nuovo', Boolean(rinnovato.access) && rinnovato.access !== entrata.access);
+  check(
+    'il refresh vecchio non vale più',
+    (
+      await closed('/api/auth/refresh', { method: 'POST', body: JSON.stringify({ refresh: entrata.refresh }) }, 401)
+    ).startsWith('stato 401'),
   );
 
-  const impostato = await post('/api/lock/setup', { pin: '1234' });
-  check('imposto il PIN', impostato.set === true && impostato.unlocked === true);
-  check('senza PIN la dispensa resta chiusa', (await closed('/api/foods', {}, 401)).startsWith('stato 401'));
+  const utente = await post('/api/admin/users', { username: 'peppe', password: 'password-utente' });
+  check('l\u2019admin crea l\u2019utente', utente.user.username === 'peppe' && utente.user.role === 'user');
+
+  const entrataUtente = await post('/api/auth/login', { username: 'peppe', password: 'password-utente' });
+  check('l\u2019utente entra', Boolean(entrataUtente.access));
   check(
-    'senza PIN il diario resta chiuso',
-    (await closed(`/api/diary/${oggi}`, {}, 401)).startsWith('stato 401'),
-  );
-  check('senza PIN il backup resta chiuso', (await closed('/api/backup', {}, 401)).startsWith('stato 401'));
-  check(
-    'senza PIN le foto restano chiuse',
-    (await closed('/api/photos/2026-12-12-pranzo.jpg', {}, 401)).startsWith('stato 401'),
-  );
-  if (dataDir) {
-    const pinFile = readFileSync(join(dataDir, 'pin.json'), 'utf8');
-    check('il PIN non è scritto in chiaro', !pinFile.includes('1234') && pinFile.includes('hash'));
-  }
-  check(
-    'secondo PIN rifiutato',
-    (await closed('/api/lock/setup', { method: 'POST', body: JSON.stringify({ pin: '5678' }) }, 400)).startsWith(
-      'stato 400',
-    ),
-  );
-  check('health resta aperto', (await call('/api/health')).ok === true);
-  check(
-    'PIN sbagliato rifiutato',
-    (await closed('/api/lock/login', { method: 'POST', body: JSON.stringify({ pin: '0000' }) }, 401)).startsWith(
-      'stato 401',
-    ),
+    'l\u2019utente non entra in amministrazione',
+    (
+      await closed('/api/admin/users', { headers: { Authorization: `Bearer ${entrataUtente.access}` } }, 403)
+    ).startsWith('stato 403'),
   );
   check(
-    'PIN vuoto rifiutato',
-    (await closed('/api/lock/login', { method: 'POST', body: JSON.stringify({}) }, 401)).startsWith('stato 401'),
+    'l\u2019amministrazione non passa dal tunnel',
+    (
+      await closed('/api/admin/users', { headers: { Authorization: `Bearer ${token}`, 'cf-ray': 'test-TEST' } }, 404)
+    ).startsWith('stato 404'),
   );
 
-  const entrata = await fetch(`${base}/api/lock/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pin: '1234' }),
-  });
-  const setCookie = String(entrata.headers.get('set-cookie') ?? '');
-  const cookie = setCookie.split(';')[0];
-  check('il PIN giusto apre la sessione', entrata.ok && cookie.startsWith('spesa-blocco='));
-  check('il cookie è chiuso al resto della pagina', /HttpOnly/i.test(setCookie) && /SameSite=Lax/i.test(setCookie));
+  const sessioni = await call('/api/admin/sessions');
+  check('elenco sessioni', Array.isArray(sessioni.sessions) && sessioni.sessions.length >= 1);
+  const daChiudere = sessioni.sessions.find((voce) => voce.username === 'peppe');
+  check(
+    'chiudo la sessione dell\u2019utente',
+    (await closed(`/api/admin/sessions/${daChiudere.token}`, { method: 'DELETE' }, 204)).startsWith('stato 204'),
+  );
+  check(
+    'sessione chiusa: il refresh non vale',
+    (
+      await closed('/api/auth/refresh', { method: 'POST', body: JSON.stringify({ refresh: entrataUtente.refresh }) }, 401)
+    ).startsWith('stato 401'),
+  );
 
-  const conSessione = await fetch(`${base}/api/foods`, { headers: { cookie } });
-  check('con la sessione la dispensa si apre', conSessione.ok, `stato ${conSessione.status}`);
-
-  const statoAperto = await fetch(`${base}/api/lock`, { headers: { cookie } });
-  check('lo stato dice aperto', (await statoAperto.json()).unlocked === true);
-
-  const uscita = await fetch(`${base}/api/lock/logout`, { method: 'POST', headers: { cookie } });
-  check('esci dal blocco', uscita.ok);
-  const dopoUscita = await fetch(`${base}/api/foods`, { headers: { cookie } });
-  check('dopo l\u2019uscita serve di nuovo il PIN', dopoUscita.status === 401, `stato ${dopoUscita.status}`);
+  const uscita = await post('/api/auth/logout', { refresh: rinnovato.refresh });
+  check('esci', uscita.ok === true);
+  check(
+    'dopo l\u2019uscita il refresh non vale',
+    (
+      await closed('/api/auth/refresh', { method: 'POST', body: JSON.stringify({ refresh: rinnovato.refresh }) }, 401)
+    ).startsWith('stato 401'),
+  );
 
   // Il limite vale per tutti i tentativi insieme e non riparte a ogni riavvio.
   for (let i = 0; i < 10; i += 1) {
-    await fetch(`${base}/api/lock/login`, {
+    await fetch(`${base}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pin: '0000' }),
+      body: JSON.stringify({ username: 'admin', password: 'sbagliata' }),
     });
   }
   check(
     'troppi tentativi bloccati',
     (
-      await closed('/api/lock/login', { method: 'POST', body: JSON.stringify({ pin: '1234' }) }, 429)
+      await closed(
+        '/api/auth/login',
+        { method: 'POST', body: JSON.stringify({ username: 'admin', password: 'password-lunga' }) },
+        429,
+      )
     ).startsWith('stato 429'),
   );
 }

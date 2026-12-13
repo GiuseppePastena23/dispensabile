@@ -66,7 +66,7 @@ Il sito resta in rete locale. Da fuori esponi solo le API, così l'app Android f
 
 Il server rifiuta con 404 ogni richiesta non `/api` che arriva da Cloudflare (header `cf-ray`), anche se la regola del tunnel è sbagliata.
 
-Sicurezza: il PIN protegge tutte le API tranne `/api/lock` e `/api/health`. Dopo 10 PIN sbagliati in 15 minuti il blocco aspetta. Usa un PIN lungo. Non esporre la UI: da fuori serve solo l'app.
+Sicurezza: tutte le API vogliono un access token, tranne `/api/auth/*` e `/api/health`. Dopo 10 password sbagliate in 15 minuti il blocco aspetta. Non esporre la UI: da fuori serve solo l'app. Le rotte `/api/admin` rispondono 404 se arrivano dal tunnel.
 
 ## Accesso da fuori con Cloudflare Tunnel
 
@@ -75,25 +75,28 @@ Sicurezza: il PIN protegge tutte le API tranne `/api/lock` e `/api/health`. Dopo
 3. Copia `.env.example` in `.env` e incolla il token dopo `TUNNEL_TOKEN=`.
 4. Nel tunnel aggiungi una **Public Hostname**: il tuo sottodominio, servizio `http://app:3000`.
 5. Avvia tutto: `docker compose up -d --build`.
-6. Al primo avvio l'app chiede di scegliere un PIN. Da quel momento chi apre il link deve scriverlo. Con il tunnel, Cloudflare Access è un secondo lucchetto utile ma non obbligatorio.
+6. Al primo avvio apri il sito in rete locale, entra in **Amministrazione** e crea l'amministratore. Da lì crei l'utente che usa l'app.
 
 Il tunnel dà l'indirizzo HTTPS. Le notifiche push funzionano solo su HTTPS.
 
-## Blocco con PIN
+## Accesso con utente e password
 
-Al primo avvio l'app chiede di scegliere un PIN di almeno 4 caratteri. Il PIN non si salva in chiaro: nel file `data/pin.json` resta solo il suo hash.
+Ci sono due account: l'amministratore e l'utente dell'app. L'amministratore si crea dal sito in rete locale, nella pagina **Amministrazione**. Poi crea l'utente.
 
-- Dopo il PIN la sessione dura 180 giorni su quel telefono. Il cookie è `HttpOnly`.
-- Dieci tentativi sbagliati di fila bloccano l'accesso per 15 minuti, per tutti insieme. Il conteggio sta nel database, quindi un riavvio non lo azzera.
-- Per cambiare o togliere il PIN, cancella `data/pin.json` e riavvia il server: al prossimo avvio l'app chiede un PIN nuovo e chiude le vecchie sessioni.
-- In **Profilo > Blocco app** c'è **Blocca ora**, per chiudere la sessione su quel dispositivo.
+- La password non si salva in chiaro: resta solo l'impronta `scrypt` nel database.
+- L'access token dura 15 minuti. Il refresh token dura 30 giorni e cambia a ogni rinnovo.
+- Dieci tentativi sbagliati in 15 minuti bloccano l'accesso per tutti. Il conteggio sta nel database, quindi un riavvio non lo azzera.
+- In **Impostazioni > Sicurezza** c'è **Blocca ora**, per chiudere la sessione su quel dispositivo.
+- L'amministratore vede le sessioni aperte e le può chiudere. Può anche cambiare password, disattivare o cancellare un utente.
+- Il vecchio `data/pin.json` non serve più: puoi cancellarlo.
 
 ## Sicurezza
 
 Cosa è gia a posto:
 
-- **PIN**: si salva solo l'impronta (`scrypt`) in `data/pin.json`. Dieci prove sbagliate in 15 minuti bloccano il login per tutti, e il conteggio resta nel database.
-- **Sessione**: gettone casuale in un cookie `HttpOnly` e `SameSite=Lax`. La pagina non può leggerlo. Un PIN nuovo chiude tutte le sessioni.
+- **Password**: si salva solo l'impronta (`scrypt`) nel database. Dieci prove sbagliate in 15 minuti bloccano il login per tutti, e il conteggio resta nel database.
+- **Gettoni**: access token di 15 minuti e refresh token di 30 giorni, casuali e salvati nel database. Il refresh cambia a ogni rinnovo. Una password nuova chiude tutte le sessioni di quell'utente.
+- **Amministrazione**: le rotte `/api/admin` vogliono il ruolo amministratore e rispondono 404 se la richiesta arriva da Cloudflare.
 - **SQL injection**: tutte le query usano i segnaposto `?`. I pochi testi costruiti a mano (`VACUUM INTO` per il backup, `PRAGMA table_info` per le migrazioni) ricevono solo percorsi e nomi interni, mai dati tuoi.
 - **Percorsi dei file**: giorno e pasto della foto sono controllati con una regola fissa, e il nome del file da aprire viene letto dal database. Niente `../`.
 - **Dati dal browser**: React scrive il testo in modo sicuro, non c'è `innerHTML`. Le foto accettate sono solo JPEG, PNG o WEBP fino a 4 MB.
@@ -102,10 +105,10 @@ Cosa è gia a posto:
 
 Limiti che restano:
 
-- Il primo PIN può sceglierlo chiunque arrivi per primo. Impostalo subito dopo l'installazione.
-- Su una rete senza HTTPS il PIN viaggia in chiaro. Usa il tunnel.
-- Un PIN di 4 cifre ha solo diecimila combinazioni. Da qui il blocco dopo 10 prove, ma un PIN più lungo è meglio.
-- Chi ha i file del Raspberry può leggere l'impronta e provare a indovinare il PIN con calma. Tieni il disco protetto.
+- Il primo amministratore può crearlo chiunque arrivi per primo al sito. Fallo subito dopo l'installazione.
+- Su una rete senza HTTPS la password viaggia in chiaro. Usa il tunnel.
+- Chi ha i file del Raspberry può leggere l'impronta e provare a indovinare la password con calma. Tieni il disco protetto.
+- L'app salva i gettoni nelle preferenze del telefono, non in un archivio cifrato.
 - Le foto del piatto restano nella cache del browser di quel telefono.
 
 ## Notifiche
