@@ -223,7 +223,23 @@ export async function routes(app) {
   });
 
   app.delete('/api/foods/:id', async (request, reply) => {
-    const info = db.prepare('DELETE FROM foods WHERE id = ?').run(Number(request.params.id));
+    const id = Number(request.params.id);
+    // Rimuovo le voci del diario che usano questo alimento.
+    db.prepare('DELETE FROM diary_entries WHERE food_id = ?').run(id);
+    // Rimuovo i menu che contengono questo alimento.
+    for (const plan of db.prepare('SELECT day, meal, items FROM menu_plans').all()) {
+      let items;
+      try {
+        items = JSON.parse(plan.items);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(items)) continue;
+      if (items.some((entry) => entry?.foodId === id)) {
+        db.prepare('DELETE FROM menu_plans WHERE day = ? AND meal = ?').run(plan.day, plan.meal);
+      }
+    }
+    const info = db.prepare('DELETE FROM foods WHERE id = ?').run(id);
     if (info.changes === 0) return reply.code(404).send({ error: 'Alimento non trovato' });
     return reply.code(204).send();
   });

@@ -15,6 +15,8 @@ export function cookRecipe(id) {
   let consumed = 0;
   let missing = 0;
   for (const item of items) {
+    const food = db.prepare('SELECT id FROM foods WHERE id = ?').get(item.food_id);
+    if (!food) continue;
     const result = consumeFood(item.food_id, item.grams);
     consumed += result.consumed;
     missing += result.missing;
@@ -60,6 +62,8 @@ export function recipeLeaves(recipeId, depth = 0) {
 
   for (const row of itemRows(recipeId)) {
     if (row.food_id) {
+      const food = db.prepare('SELECT id FROM foods WHERE id = ?').get(row.food_id);
+      if (!food) continue;
       totals.set(row.food_id, (totals.get(row.food_id) ?? 0) + row.grams);
       continue;
     }

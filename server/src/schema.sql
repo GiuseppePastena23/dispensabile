@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS diary_entries (
   meal        TEXT    NOT NULL,
   name        TEXT    NOT NULL,
   source      TEXT    NOT NULL DEFAULT 'manual',
-  food_id     INTEGER REFERENCES foods (id) ON DELETE SET NULL,
+  food_id     INTEGER REFERENCES foods (id) ON DELETE CASCADE,
   recipe_id   INTEGER REFERENCES recipes (id) ON DELETE SET NULL,
   grams       REAL    NOT NULL,
   consumed_g  REAL    NOT NULL DEFAULT 0,

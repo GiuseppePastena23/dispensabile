@@ -62,6 +62,36 @@ function migrateShoppingItems() {
 
 migrateShoppingItems();
 
+function migrateDiaryEntries() {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'diary_entries'").get();
+  if (!row || !String(row.sql ?? '').includes('ON DELETE SET NULL')) return;
+
+  db.exec(`
+    CREATE TABLE diary_entries_new (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      day         TEXT    NOT NULL,
+      meal        TEXT    NOT NULL,
+      name        TEXT    NOT NULL,
+      source      TEXT    NOT NULL DEFAULT 'manual',
+      food_id     INTEGER REFERENCES foods (id) ON DELETE CASCADE,
+      recipe_id   INTEGER REFERENCES recipes (id) ON DELETE SET NULL,
+      grams       REAL    NOT NULL,
+      consumed_g  REAL    NOT NULL DEFAULT 0,
+      missing_g   REAL    NOT NULL DEFAULT 0,
+      stock_taken TEXT,
+      template_id INTEGER,
+      created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+    );
+    INSERT INTO diary_entries_new (id, day, meal, name, source, food_id, recipe_id, grams, consumed_g, missing_g, stock_taken, template_id, created_at)
+      SELECT id, day, meal, name, source, food_id, recipe_id, grams, consumed_g, missing_g, stock_taken, template_id, created_at FROM diary_entries;
+    DROP TABLE diary_entries;
+    ALTER TABLE diary_entries_new RENAME TO diary_entries;
+    CREATE INDEX IF NOT EXISTS diary_entries_day_idx ON diary_entries (day, meal);
+  `);
+}
+
+migrateDiaryEntries();
+
 function loadSeed() {
   const row = db.prepare('SELECT COUNT(*) AS n FROM foods').get();
   if (row.n > 0) return 0;

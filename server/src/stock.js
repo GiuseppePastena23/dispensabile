@@ -139,6 +139,8 @@ export function consumeFood(foodId, grams) {
 // Rimette in dispensa una quantità già consumata, per esempio quando annulli un pasto.
 export function restoreFood(foodId, grams, note) {
   if (!foodId || !(grams > 0)) return;
+  const food = db.prepare('SELECT id FROM foods WHERE id = ?').get(Number(foodId));
+  if (!food) return;
   db.prepare(`
     INSERT INTO stock_lots (food_id, grams, initial_grams, expires_on, bought_on, note)
     VALUES (?, ?, ?, NULL, ?, ?)

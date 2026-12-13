@@ -348,6 +348,8 @@ function recentUse() {
   for (const row of db.prepare('SELECT meal, items FROM menu_plans WHERE day >= ?').all(toDay(since))) {
     for (const entry of JSON.parse(row.items)) {
       if (!entry.foodId) continue;
+      const food = db.prepare('SELECT id FROM foods WHERE id = ?').get(entry.foodId);
+      if (!food) continue;
       const key = `${row.meal}:${entry.foodId}`;
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
@@ -429,7 +431,11 @@ export function generatePlan(day, meal) {
 
 // Ingredienti di una voce del menu: alimento diretto o ingredienti della ricetta vecchia.
 function entryIngredients(entry) {
-  if (entry.foodId) return [{ foodId: entry.foodId, grams: entry.grams }];
+  if (entry.foodId) {
+    const food = db.prepare('SELECT id FROM foods WHERE id = ?').get(entry.foodId);
+    if (!food) return [];
+    return [{ foodId: entry.foodId, grams: entry.grams }];
+  }
   if (!entry.recipeId) return [];
 
   const recipe = db.prepare('SELECT yield_g FROM recipes WHERE id = ?').get(entry.recipeId);
@@ -438,7 +444,9 @@ function entryIngredients(entry) {
   const rows = db
     .prepare('SELECT food_id, grams FROM recipe_items WHERE recipe_id = ? AND food_id IS NOT NULL')
     .all(entry.recipeId);
-  return rows.map((row) => ({ foodId: row.food_id, grams: row.grams * factor }));
+  return rows
+    .map((row) => ({ foodId: row.food_id, grams: row.grams * factor }))
+    .filter((part) => Boolean(db.prepare('SELECT id FROM foods WHERE id = ?').get(part.foodId)));
 }
 
 // Mette in lista solo gli ingredienti del menu che non hai abbastanza in dispensa.
@@ -484,6 +492,14 @@ export function applyPlan(day, meal) {
 
   let missing = 0;
   for (const entry of JSON.parse(row.items)) {
+    if (entry.foodId) {
+      const food = db.prepare('SELECT id FROM foods WHERE id = ?').get(entry.foodId);
+      if (!food) continue;
+    }
+    if (entry.recipeId) {
+      const recipe = db.prepare('SELECT id FROM recipes WHERE id = ?').get(entry.recipeId);
+      if (!recipe) continue;
+    }
     const result = addEntry({
       day,
       meal,
