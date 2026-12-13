@@ -8,8 +8,11 @@ services:
     environment:
       - DATA_DIR=/app/data
       - TZ=Europe/Rome
+      # Se questa cartella contiene la build Flutter, il server serve quella.
+      - WEB_DIST=/app/flutter-web
     volumes:
       - ./data:/app/data
+      - ./flutter-web:/app/flutter-web:ro
 
   # Tunnel HTTPS verso Cloudflare. Il token si mette nel file .env.
   cloudflared:

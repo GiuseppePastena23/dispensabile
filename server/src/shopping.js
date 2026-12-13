@@ -1,5 +1,5 @@
 import { db } from './db.js';
-import { insertLot } from './stock.js';
+import { insertFood, insertLot } from './stock.js';
 import { badRequest, daysUntil, notFound, round, toNumber, toText } from './util.js';
 
 // Un alimento entra in lista se scade entro questi giorni.
@@ -154,18 +154,23 @@ export function removeItem(id) {
   return { id: item.id };
 }
 
-// Spunta: per un alimento registra l'acquisto, per una voce scritta a mano la toglie.
+// Spunta: registra l'acquisto in dispensa e toglie la voce dalla lista.
+// Una voce scritta a mano diventa un alimento nuovo.
 export function buyItem(id, body) {
   const item = db.prepare('SELECT * FROM shopping_items WHERE id = ?').get(Number(id));
   if (!item) throw notFound('Voce non trovata');
 
-  if (!item.food_id) {
-    db.prepare('DELETE FROM shopping_items WHERE id = ?').run(item.id);
-    return { bought: { name: item.name, unit: null, grams: null } };
-  }
-
   const grams = toNumber(body.grams);
   if (grams === null || grams <= 0) throw badRequest('Inserisci i grammi acquistati');
+
+  if (!item.food_id) {
+    const name = item.name;
+    const existing = db.prepare('SELECT id, unit FROM foods WHERE name = ? COLLATE NOCASE').get(name);
+    const foodId = existing ? existing.id : insertFood({ name, unit: 'g', source: 'manual' });
+    insertLot(foodId, { grams, expiresOn: body.expiresOn });
+    db.prepare('DELETE FROM shopping_items WHERE id = ?').run(item.id);
+    return { bought: { name, unit: existing?.unit ?? 'g', grams } };
+  }
 
   const food = db.prepare('SELECT name, unit FROM foods WHERE id = ?').get(item.food_id);
   if (!food) throw notFound('Alimento non trovato');

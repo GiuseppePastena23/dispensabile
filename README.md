@@ -37,6 +37,16 @@ docker compose up -d --build
 
 Il database vive in `./data/spesa.db`. Fai un backup copiando quella cartella.
 
+### Interfaccia nuova (Flutter)
+
+La UI nuova è nel progetto Flutter `dispensabile-app` (fuori da questo repo). Per usarla sul Raspberry:
+
+1. Sul PC: `flutter build web` dentro `dispensabile-app`.
+2. Copia il contenuto di `build/web` nella cartella `flutter-web` accanto a `docker-compose.yml`.
+3. `docker compose up -d --build`.
+
+Il server usa `flutter-web` se contiene `index.html`. Se la cartella manca, usa la vecchia UI React compilata da `web/`.
+
 ## Accesso da fuori con Cloudflare Tunnel
 
 1. Entra in Cloudflare Zero Trust, sezione **Networks > Tunnels**, e crea un tunnel.

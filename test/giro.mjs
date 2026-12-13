@@ -196,6 +196,12 @@ async function prova() {
   const doppione = await post('/api/shopping', { name: 'detersivo' });
   check('non duplico la voce a mano', doppione.added === false);
 
+  const voceManuale = manuale.items.find((item) => item.name === 'Detersivo');
+  const compratoManuale = await post(`/api/shopping/${voceManuale.id}/buy`, { grams: 250 });
+  check('compro una voce a mano', compratoManuale.bought.grams === 250);
+  const detersivo = (await call('/api/foods')).find((item) => item.name === 'Detersivo');
+  check('la voce a mano entra in dispensa', detersivo?.stock_g === 250);
+
   const scelto = await post('/api/shopping/food', { foodId: food.id });
   check('aggiungo alimento scelto', scelto.added === true);
   const voceScelta = scelto.items.find((item) => item.food_id === food.id);
