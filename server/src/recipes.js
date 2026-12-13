@@ -3,8 +3,8 @@ import { consumeFood } from './stock.js';
 import { badRequest, macrosZero, notFound, round, toNumber, toText } from './util.js';
 
 // Ho cucinato la ricetta: tolgo gli ingredienti dalla dispensa.
-export function cookRecipe(id) {
-  const recipe = db.prepare('SELECT id, name FROM recipes WHERE id = ?').get(Number(id));
+export function cookRecipe(id, grams) {
+  const recipe = db.prepare('SELECT id, name, yield_g FROM recipes WHERE id = ?').get(Number(id));
   if (!recipe) throw notFound('Ricetta non trovata');
 
   const items = db
@@ -12,17 +12,21 @@ export function cookRecipe(id) {
     .all(recipe.id);
   if (items.length === 0) throw badRequest('La ricetta non ha ingredienti');
 
+  const targetGrams = toNumber(grams) ?? recipe.yield_g;
+  if (targetGrams <= 0) throw badRequest('Quantità non valida');
+  const factor = targetGrams / (recipe.yield_g > 0 ? recipe.yield_g : 1);
+
   let consumed = 0;
   let missing = 0;
   for (const item of items) {
     const food = db.prepare('SELECT id FROM foods WHERE id = ?').get(item.food_id);
     if (!food) continue;
-    const result = consumeFood(item.food_id, item.grams);
+    const result = consumeFood(item.food_id, item.grams * factor);
     consumed += result.consumed;
     missing += result.missing;
   }
 
-  return { name: recipe.name, ingredients: items.length, consumed: round(consumed), missing: round(missing) };
+  return { name: recipe.name, ingredients: items.length, consumed: round(consumed), missing: round(missing), grams: round(targetGrams) };
 }
 
 export function recipeById(id) {

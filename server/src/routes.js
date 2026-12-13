@@ -361,7 +361,7 @@ export async function routes(app) {
 
   app.get('/api/recipes', async () => listRecipes());
 
-  app.post('/api/recipes/:id/cook', async (request) => cookRecipe(Number(request.params.id)));
+  app.post('/api/recipes/:id/cook', async (request) => cookRecipe(Number(request.params.id), request.body?.grams));
 
   app.get('/api/recipes/:id', async (request, reply) => {
     const recipe = loadRecipe(Number(request.params.id));
