@@ -167,8 +167,6 @@ export async function routes(app) {
   // anche quando il percorso arriva codificato.
   await app.register(async function adminRoutes(admin) {
     admin.addHook('onRequest', async (request, reply) => {
-      // L'amministrazione è raggiungibile solo dalla rete locale.
-      if (request.headers['cf-ray']) return reply.code(404).send({ error: 'Rotta non trovata' });
       if (request.user?.role !== 'admin') {
         return reply.code(403).send({ error: 'Solo l\u2019amministratore' });
       }
