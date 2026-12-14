@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { seedFoods } from './seed.js';
 import { guessTags } from './tags.js';
+import { estimateCategory } from './categories.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const dataDir = process.env.DATA_DIR || join(here, '..', '..', 'data');
@@ -26,6 +27,9 @@ ensureColumn('diary_entries', 'missing_g', 'REAL NOT NULL DEFAULT 0');
 
 // Tag dei pasti: per quali pasti va bene un alimento.
 ensureColumn('foods', 'tags', 'TEXT');
+
+// Categoria dell'alimento: proteico, carboidrato, contorno, ecc.
+ensureColumn('foods', 'category', 'TEXT');
 
 // Riempie i tag mancanti dal nome, una volta sola.
 function fillTags() {
@@ -121,3 +125,12 @@ function loadSeed() {
 
 const seeded = loadSeed();
 if (seeded > 0) console.log(`Seed: inseriti ${seeded} alimenti base`);
+
+// Stima la categoria degli alimenti che non ce l'hanno (anche quelli già salvati).
+function fillCategories() {
+  const rows = db.prepare("SELECT id, name, kcal, protein, carbs, fat FROM foods WHERE category IS NULL OR category = ''").all();
+  const update = db.prepare('UPDATE foods SET category = ? WHERE id = ?');
+  for (const row of rows) update.run(estimateCategory(row), row.id);
+}
+
+fillCategories();

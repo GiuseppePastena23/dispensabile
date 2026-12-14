@@ -4,6 +4,7 @@ import { syncShopping } from './shopping.js';
 import { targetState } from './health.js';
 import { readSetting, writeSetting } from './settings.js';
 import { allowedFor, tagsOf } from './tags.js';
+import { categoryOf } from './categories.js';
 import { badRequest, checkDay, round, toDay, toNumber } from './util.js';
 
 export const MEALS = ['colazione', 'pranzo', 'cena', 'spuntino'];
@@ -22,10 +23,8 @@ export const DEFAULT_MENU = {
   maxRepeat: 2,
 };
 
-const DAIRY = /latte|yogurt|yoghurt|kefir|skyr|ricotta|mozzarella|stracchino|philadelphia/i;
-const FRUIT = /mela|banana|pera|arancia|mandarino|kiwi|fragol|uva|pesca|albicocca|prugna|melone|anguria|ananas|frutti di bosco|mirtill|limone/i;
-const NUTS = /mandorle|noci|nocciole|pistacchi|arachidi|anacardi|semi di|cocco/i;
-const BREAD = /pane|fette biscottate|biscotti|cereali|fiocchi|muesli|corn flakes|gallette|cracker/i;
+// Le categorie che il menu può usare per costruire un pasto.
+const POOL_FOR = { protein: 'protein', carb: 'carb', veg: 'veg', fat: 'fat', dairy: 'dairy', fruit: 'fruit', nuts: 'nuts' };
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
@@ -82,24 +81,10 @@ export function saveMenuSettings(body) {
 
 // --- Ruoli degli alimenti -------------------------------------------------
 
-// Che cosa è un alimento, guardando nome e valori.
+// Che cosa è un alimento: uso la categoria salvata (o stimata).
 function kind(food) {
-  const name = String(food.name ?? '');
-  const kcal = food.kcal ?? 0;
-  if (!(kcal > 0)) return null;
-  if (DAIRY.test(name)) return 'dairy';
-  if (FRUIT.test(name)) return 'fruit';
-  if (NUTS.test(name)) return 'nuts';
-  if (BREAD.test(name)) return 'carb';
-
-  const protein = food.protein ?? 0;
-  const carbs = food.carbs ?? 0;
-  const fat = food.fat ?? 0;
-  if (fat >= 50) return 'fat';
-  if (protein >= 10 && (protein * 4) / kcal >= 0.25) return 'protein';
-  if (carbs >= 40) return 'carb';
-  if (kcal <= 60 && carbs < 20) return 'veg';
-  return null;
+  if (!(food.kcal > 0)) return null;
+  return POOL_FOR[categoryOf(food)] ?? null;
 }
 
 // Alimenti adatti al pasto, divisi per ruolo.
@@ -130,6 +115,7 @@ function item(food, role, grams) {
     name: food.name,
     unit: food.unit,
     role,
+    category: categoryOf(food),
     grams,
     kcal: round((food.kcal ?? 0) * factor, 1),
     protein: round((food.protein ?? 0) * factor, 1),

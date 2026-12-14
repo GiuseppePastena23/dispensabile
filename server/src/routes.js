@@ -30,6 +30,7 @@ import { addFoodItem, addManualItem, buyItem, listShopping, removeItem } from '.
 import { addWater, healthState, removeWater, saveTarget, saveWaterSettings, saveWeight } from './health.js';
 import { applyPlan, generatePlan, menuSettings, menuState, menuToShopping, saveMenuSettings } from './menu.js';
 import { normalizeTags } from './tags.js';
+import { estimateCategory, normalizeCategory } from './categories.js';
 import { notifySettings, pushState, saveNotifySettings, sendToAll, subscribe, unsubscribe } from './push.js';
 import { deletePhoto, listPhotos, photoPath, savePhoto } from './photos.js';
 import {
@@ -208,17 +209,24 @@ export async function routes(app) {
       salt: body.salt === undefined ? food.salt : toNumber(body.salt),
       min_stock: body.minStock === undefined ? food.min_stock : toNumber(body.minStock) ?? 0,
       tags: body.tags === undefined ? food.tags : normalizeTags(body.tags),
+      category: food.category,
+      micros: body.micros === undefined ? food.micros : (body.micros && Object.keys(body.micros).length > 0 ? JSON.stringify(body.micros) : null),
     };
+
+    // Categoria vuota vuol dire "automatica": la stimo di nuovo.
+    if (body.category !== undefined) {
+      next.category = normalizeCategory(body.category) ?? estimateCategory(next);
+    }
 
     db.prepare(`
       UPDATE foods SET name = ?, brand = ?, barcode = ?, unit = ?, grams_per_piece = ?, kcal = ?,
         protein = ?, carbs = ?, sugars = ?, fat = ?, saturated_fat = ?, fiber = ?, salt = ?,
-        min_stock = ?, tags = ?, updated_at = datetime('now')
+        micros = ?, category = ?, min_stock = ?, tags = ?, updated_at = datetime('now')
       WHERE id = ?
     `).run(
       next.name, next.brand, next.barcode, next.unit, next.grams_per_piece, next.kcal,
       next.protein, next.carbs, next.sugars, next.fat, next.saturated_fat, next.fiber,
-      next.salt, next.min_stock, next.tags, id,
+      next.salt, next.micros, next.category, next.min_stock, next.tags, id,
     );
 
     return loadFood(id);

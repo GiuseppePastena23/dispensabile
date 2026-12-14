@@ -53,6 +53,7 @@ export function recipeItems(recipeId) {
     name: row.food_id ? row.food_name : row.recipe_name,
     unit: row.food_id ? row.food_unit : 'g',
     grams: row.grams,
+    macros: portionNutrition(row.food_id, row.component_recipe_id, row.grams).macros,
   }));
 }
 
@@ -132,6 +133,7 @@ export function loadRecipe(id) {
     per100: recipePer100(recipe.id),
     totals: portionNutrition(null, recipe.id, recipe.yield_g).macros,
     micros: portionNutrition(null, recipe.id, 100).micros,
+    micros_total: portionNutrition(null, recipe.id, recipe.yield_g).micros,
   };
 }
 

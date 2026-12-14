@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS foods (
   fiber          REAL,
   salt           REAL,
   micros         TEXT,
+  category       TEXT,
   source         TEXT,
   min_stock      REAL    NOT NULL DEFAULT 0,
   created_at     TEXT    NOT NULL DEFAULT (datetime('now')),

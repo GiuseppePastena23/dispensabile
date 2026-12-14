@@ -1,5 +1,6 @@
 import { db } from './db.js';
 import { guessTags, normalizeTags } from './tags.js';
+import { estimateCategory, normalizeCategory } from './categories.js';
 import { badRequest, daysUntil, round, toNumber, toText, today } from './util.js';
 
 export function loadFood(id) {
@@ -65,8 +66,8 @@ export function insertFood(body) {
   const info = db
     .prepare(`
       INSERT INTO foods (name, brand, barcode, unit, grams_per_piece, kcal, protein, carbs, sugars,
-                         fat, saturated_fat, fiber, salt, micros, source, min_stock, tags)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         fat, saturated_fat, fiber, salt, micros, category, source, min_stock, tags)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     .run(
       name,
@@ -83,6 +84,7 @@ export function insertFood(body) {
       toNumber(body.fiber),
       toNumber(body.salt),
       body.micros ? JSON.stringify(body.micros) : null,
+      normalizeCategory(body.category) ?? estimateCategory({ name, kcal: toNumber(body.kcal), protein: toNumber(body.protein), carbs: toNumber(body.carbs), fat: toNumber(body.fat) }),
       toText(body.source) ?? 'manual',
       toNumber(body.minStock) ?? 0,
       normalizeTags(body.tags) ?? guessTags(name),
