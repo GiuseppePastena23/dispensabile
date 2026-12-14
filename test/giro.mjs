@@ -388,6 +388,80 @@ async function prova() {
     ),
   );
 
+  // 11b. Budget della spesa
+  const mese = oggi.slice(0, 7);
+  const budgetIniziale = await patch(`/api/budget/${mese}`, { amount: 200, startSpent: 50 });
+  check(
+    'budget 200 con già speso 50',
+    budgetIniziale.budget === 200 && budgetIniziale.spent === 50 && budgetIniziale.remaining === 150,
+    `${budgetIniziale.remaining} €`,
+  );
+
+  const spesaA = await post('/api/expenses', { day: oggi, amount: 20, store: 'Esselunga', category: 'food' });
+  await post('/api/expenses', { day: oggi, amount: 10, store: 'Esselunga', category: 'home' });
+  await post('/api/expenses', { day: oggi, amount: 10, store: 'Conad', category: 'food' });
+
+  const conSpese = await call(`/api/budget/${mese}`);
+  check(
+    'tre spese contate',
+    conSpese.count === 3 && conSpese.spent === 90 && conSpese.remaining === 110,
+    `${conSpese.spent} €`,
+  );
+  check(
+    'totale per negozio',
+    conSpese.byStore.length === 2 && conSpese.byStore[0].store === 'Esselunga' && conSpese.byStore[0].total === 30,
+    conSpese.byStore.map((item) => `${item.store} ${item.total}`).join(', '),
+  );
+  check(
+    'totale per categoria',
+    conSpese.byCategory.find((item) => item.category === 'food')?.total === 30 &&
+      conSpese.byCategory.find((item) => item.category === 'home')?.total === 10,
+    conSpese.byCategory.map((item) => `${item.category} ${item.total}`).join(', '),
+  );
+  check(
+    'consigli calcolati',
+    conSpese.advice.receiptCount >= 3 && conSpese.advice.avgReceipt === 13.33 && conSpese.advice.dailyLeft > 0,
+    `media ${conSpese.advice.avgReceipt} €, al giorno ${conSpese.advice.dailyLeft} €`,
+  );
+
+  const spesaModificata = await patch(`/api/expenses/${spesaA.id}`, { amount: 25 });
+  check('modifico una spesa', spesaModificata.amount === 25);
+  const dopoModifica = await call(`/api/budget/${mese}`);
+  check(
+    'il totale segue la modifica',
+    dopoModifica.spent === 95 && dopoModifica.remaining === 105,
+    `${dopoModifica.spent} €`,
+  );
+
+  check(
+    'cancello una spesa',
+    (await closed(`/api/expenses/${spesaA.id}`, { method: 'DELETE' }, 204)).startsWith('stato 204'),
+  );
+  const dopoCancella = await call(`/api/budget/${mese}`);
+  check('il totale scende', dopoCancella.count === 2 && dopoCancella.spent === 70, `${dopoCancella.spent} €`);
+
+  const senzaIniziale = await patch(`/api/budget/${mese}`, { startSpent: 0 });
+  check('già speso azzerato', senzaIniziale.spent === 20 && senzaIniziale.remaining === 180);
+  const budgetNuovo = await patch(`/api/budget/${mese}`, { amount: 300 });
+  check('budget modificato', budgetNuovo.budget === 300 && budgetNuovo.remaining === 280);
+
+  check('mese sbagliato rifiutato', (await closed('/api/budget/2026-13', {}, 400)).startsWith('stato 400'));
+  check(
+    'importo zero rifiutato',
+    (await closed('/api/expenses', { method: 'POST', body: JSON.stringify({ amount: 0 }) }, 400)).startsWith('stato 400'),
+  );
+  check(
+    'categoria sbagliata rifiutata',
+    (
+      await closed('/api/expenses', { method: 'POST', body: JSON.stringify({ amount: 5, category: 'boh' }) }, 400)
+    ).startsWith('stato 400'),
+  );
+
+  for (const spesa of (await call(`/api/budget/${mese}`)).expenses) {
+    await del(`/api/expenses/${spesa.id}`);
+  }
+  check('budget pulito', (await call(`/api/budget/${mese}`)).count === 0);
+
   // 12. Errori
   check('giorno sbagliato rifiutato', (await closed('/api/diary/2026-13-40', {}, 400)).startsWith('stato 400'));
   check('alimento inesistente 404', (await closed('/api/foods/999999', {}, 404)).startsWith('stato 404'));

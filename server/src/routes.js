@@ -27,6 +27,7 @@ import {
 import { consumeFood, insertFood, insertLot, listFoods, loadFood } from './stock.js';
 import { cookRecipe, deleteRecipe, insertRecipe, listRecipes, loadRecipe, updateRecipe } from './recipes.js';
 import { addFoodItem, addManualItem, buyItem, listShopping, removeItem } from './shopping.js';
+import { addExpense, budgetMonth, deleteExpense, setBudget, updateExpense } from './budget.js';
 import { addWater, healthState, removeWater, saveTarget, saveWaterSettings, saveWeight } from './health.js';
 import { applyPlan, generatePlan, menuSettings, menuState, menuToShopping, saveMenuSettings } from './menu.js';
 import { normalizeTags } from './tags.js';
@@ -524,6 +525,25 @@ export async function routes(app) {
   app.post('/api/shopping/:id/buy', async (request) => {
     const result = buyItem(Number(request.params.id), request.body ?? {});
     return { ...listShopping(), bought: result.bought };
+  });
+
+  // --- Budget della spesa -------------------------------------------------
+
+  app.get('/api/budget/:month', async (request) => budgetMonth(request.params.month));
+
+  app.patch('/api/budget/:month', async (request) => setBudget(request.params.month, request.body ?? {}));
+
+  app.post('/api/expenses', async (request, reply) => {
+    return reply.code(201).send(addExpense(request.body ?? {}));
+  });
+
+  app.patch('/api/expenses/:id', async (request) =>
+    updateExpense(Number(request.params.id), request.body ?? {}),
+  );
+
+  app.delete('/api/expenses/:id', async (request, reply) => {
+    deleteExpense(Number(request.params.id));
+    return reply.code(204).send();
   });
 
   // --- Colazione automatica ----------------------------------------------

@@ -201,8 +201,30 @@ CREATE TABLE IF NOT EXISTS breakfast_runs (
 
 -- Segna quando un pasto ricorrente è già stato applicato in un giorno.
 CREATE TABLE IF NOT EXISTS template_runs (
-  day         TEXT    NOT NULL,
+  day        TEXT    NOT NULL,
   template_id INTEGER NOT NULL,
-  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (day, template_id)
 );
+
+-- Budget della spesa: importo del mese e quanto era già speso all'inizio.
+-- I soldi si salvano in centesimi, così le somme non perdono precisione.
+CREATE TABLE IF NOT EXISTS budgets (
+  month        TEXT    PRIMARY KEY,
+  amount_cents INTEGER NOT NULL,
+  start_cents  INTEGER NOT NULL DEFAULT 0
+);
+
+-- Spese della spesa: uno scontrino o una spesa scritta a mano.
+CREATE TABLE IF NOT EXISTS expenses (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  day          TEXT    NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  store        TEXT,
+  category     TEXT    NOT NULL DEFAULT 'food',
+  note         TEXT,
+  source       TEXT    NOT NULL DEFAULT 'manual',
+  created_at   TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS expenses_day_idx ON expenses (day);
