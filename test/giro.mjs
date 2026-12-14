@@ -667,10 +667,10 @@ async function prova() {
     ).startsWith('stato 403'),
   );
   check(
-    'l\u2019amministrazione non usa il tunnel come permesso',
+    'l\u2019amministrazione non usa il tunnel',
     (
-      await closed('/api/admin/users', { headers: { Authorization: `Bearer ${token}`, 'cf-ray': 'test-TEST' } }, 200)
-    ).startsWith('stato 200'),
+      await closed('/api/admin/users', { headers: { Authorization: `Bearer ${token}`, 'cf-ray': 'test-TEST' } }, 404)
+    ).startsWith('stato 404'),
   );
   check(
     'il backup resta solo in rete locale',
