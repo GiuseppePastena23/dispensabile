@@ -49,9 +49,10 @@ export function roundMacros(macros) {
 
 export function checkDay(value) {
   const day = String(value ?? '');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00`))) {
-    throw badRequest('Data non valida');
-  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw badRequest('Data non valida');
+  // Il 31 febbraio esiste per Date: lo scarto se il giorno non torna uguale.
+  const date = new Date(`${day}T00:00:00`);
+  if (Number.isNaN(date.getTime()) || toDay(date) !== day) throw badRequest('Data non valida');
   return day;
 }
 

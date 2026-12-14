@@ -440,10 +440,57 @@ async function prova() {
   const dopoCancella = await call(`/api/budget/${mese}`);
   check('il totale scende', dopoCancella.count === 2 && dopoCancella.spent === 70, `${dopoCancella.spent} €`);
 
+  const conProdotti = await post('/api/expenses', {
+    day: oggi,
+    amount: 0.5,
+    store: 'Esselunga',
+    items: ['Pane', 'Latte', 'Pane'],
+  });
+  check(
+    'prodotti salvati',
+    conProdotti.items.length === 3 && conProdotti.items[0] === 'Pane',
+    conProdotti.items.join(', '),
+  );
+  const meseConProdotti = await call(`/api/budget/${mese}`);
+  check(
+    'prodotti nella spesa del mese',
+    meseConProdotti.expenses.some((spesa) => spesa.items.includes('Latte')),
+  );
+  check('negozi conosciuti', (await call('/api/stores')).some((riga) => riga.store === 'Esselunga'));
+  check('prodotti conosciuti', (await call('/api/products')).some((riga) => riga.name === 'Pane'));
+  const prodottiCambiati = await patch(`/api/expenses/${conProdotti.id}`, { items: ['Acqua'] });
+  check(
+    'prodotti aggiornati',
+    prodottiCambiati.items.length === 1 && prodottiCambiati.items[0] === 'Acqua',
+  );
+  await del(`/api/expenses/${conProdotti.id}`);
+
   const senzaIniziale = await patch(`/api/budget/${mese}`, { startSpent: 0 });
   check('già speso azzerato', senzaIniziale.spent === 20 && senzaIniziale.remaining === 180);
   const budgetNuovo = await patch(`/api/budget/${mese}`, { amount: 300 });
   check('budget modificato', budgetNuovo.budget === 300 && budgetNuovo.remaining === 280);
+
+  const ripartenza = await patch('/api/budget-settings', { startDay: 10 });
+  check('budget riparte il 10', ripartenza.startDay === 10);
+  const primoDelMese = await post('/api/expenses', { day: `${mese}-01`, amount: 3, store: 'Prima' });
+  const dopoIlDieci = await post('/api/expenses', { day: `${mese}-12`, amount: 4, store: 'Dopo' });
+  const mesePeriodo = await call(`/api/budget/${mese}`);
+  check(
+    'conto solo le spese del periodo',
+    mesePeriodo.periodStart === `${mese}-10` &&
+      mesePeriodo.expenses.every((spesa) => spesa.store !== 'Prima') &&
+      mesePeriodo.expenses.some((spesa) => spesa.store === 'Dopo'),
+    `${mesePeriodo.periodStart} → ${mesePeriodo.periodEnd}`,
+  );
+  check(
+    'giorno di ripartenza sbagliato rifiutato',
+    (
+      await closed('/api/budget-settings', { method: 'PATCH', body: JSON.stringify({ startDay: 31 }) }, 400)
+    ).startsWith('stato 400'),
+  );
+  await patch('/api/budget-settings', { startDay: 1 });
+  await del(`/api/expenses/${primoDelMese.id}`);
+  await del(`/api/expenses/${dopoIlDieci.id}`);
 
   check('mese sbagliato rifiutato', (await closed('/api/budget/2026-13', {}, 400)).startsWith('stato 400'));
   check(
@@ -460,6 +507,13 @@ async function prova() {
   for (const spesa of (await call(`/api/budget/${mese}`)).expenses) {
     await del(`/api/expenses/${spesa.id}`);
   }
+  check(
+    'data inesistente rifiutata',
+    (
+      await closed('/api/expenses', { method: 'POST', body: JSON.stringify({ day: '2026-02-31', amount: 5 }) }, 400)
+    ).startsWith('stato 400'),
+  );
+
   check('budget pulito', (await call(`/api/budget/${mese}`)).count === 0);
 
   // 12. Errori

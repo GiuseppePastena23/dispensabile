@@ -27,7 +27,17 @@ import {
 import { consumeFood, insertFood, insertLot, listFoods, loadFood } from './stock.js';
 import { cookRecipe, deleteRecipe, insertRecipe, listRecipes, loadRecipe, updateRecipe } from './recipes.js';
 import { addFoodItem, addManualItem, buyItem, listShopping, removeItem } from './shopping.js';
-import { addExpense, budgetMonth, deleteExpense, setBudget, updateExpense } from './budget.js';
+import {
+  addExpense,
+  budgetMonth,
+  budgetSettings,
+  deleteExpense,
+  knownProducts,
+  knownStores,
+  saveBudgetSettings,
+  setBudget,
+  updateExpense,
+} from './budget.js';
 import { addWater, healthState, removeWater, saveTarget, saveWaterSettings, saveWeight } from './health.js';
 import { applyPlan, generatePlan, menuSettings, menuState, menuToShopping, saveMenuSettings } from './menu.js';
 import { normalizeTags } from './tags.js';
@@ -545,6 +555,14 @@ export async function routes(app) {
     deleteExpense(Number(request.params.id));
     return reply.code(204).send();
   });
+
+  // Nomi già visti: l'app li usa per leggere meglio gli scontrini nuovi.
+  app.get('/api/stores', async () => knownStores());
+  app.get('/api/products', async () => knownProducts());
+
+  // Giorno in cui riparte il budget (di solito il 1).
+  app.get('/api/budget-settings', async () => budgetSettings());
+  app.patch('/api/budget-settings', async (request) => saveBudgetSettings(request.body ?? {}));
 
   // --- Colazione automatica ----------------------------------------------
 

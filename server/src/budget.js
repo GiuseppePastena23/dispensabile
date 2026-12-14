@@ -1,4 +1,5 @@
 import { db } from './db.js';
+import { readSetting, writeSetting } from './settings.js';
 import { badRequest, checkDay, notFound, round, toDay, toNumber, toText, today } from './util.js';
 
 // Categorie della spesa: alimentari, casa, altro.
@@ -19,6 +20,30 @@ function checkMonth(value) {
 
 export function monthOf(day) {
   return String(day ?? '').slice(0, 7);
+}
+
+// Il budget può ripartire in un giorno diverso dal primo.
+export function budgetSettings() {
+  const saved = readSetting('budget', { startDay: 1 });
+  const day = Number(saved.startDay);
+  return { startDay: Number.isInteger(day) && day >= 1 && day <= 28 ? day : 1 };
+}
+
+export function saveBudgetSettings(body = {}) {
+  const startDay = body.startDay === undefined ? budgetSettings().startDay : Number(body.startDay);
+  if (!Number.isInteger(startDay) || startDay < 1 || startDay > 28) {
+    throw badRequest('Scegli un giorno da 1 a 28');
+  }
+  writeSetting('budget', { startDay });
+  return { startDay };
+}
+
+// Dal giorno scelto fino al giorno prima del mese dopo.
+function periodOf(month, startDay) {
+  const [year, monthNumber] = month.split('-').map(Number);
+  const from = `${month}-${String(startDay).padStart(2, '0')}`;
+  const to = toDay(new Date(year, monthNumber, startDay - 1));
+  return { from, to };
 }
 
 function daysInMonth(month) {
@@ -56,7 +81,7 @@ function categoryOf(value) {
   return category;
 }
 
-function expenseOut(row) {
+function expenseOut(row, items = []) {
   return {
     id: row.id,
     day: row.day,
@@ -66,7 +91,63 @@ function expenseOut(row) {
     note: row.note ?? null,
     source: row.source,
     created_at: row.created_at,
+    items,
   };
+}
+
+// Prodotti comprati: solo i nomi. I prezzi di riga non sono affidabili.
+function checkItems(value) {
+  if (value === undefined || value === null) return null;
+  if (!Array.isArray(value)) throw badRequest('Elenco dei prodotti non valido');
+  const out = [];
+  for (const raw of value) {
+    const name = toText(raw);
+    if (!name) continue;
+    if (name.length > 60) throw badRequest('Il nome del prodotto è troppo lungo');
+    out.push(name);
+  }
+  if (out.length > 100) throw badRequest('Troppi prodotti in una spesa');
+  return out;
+}
+
+// Prodotti di più spese in una query sola.
+function itemsFor(ids) {
+  const map = new Map();
+  if (ids.length === 0) return map;
+  const marks = ids.map(() => '?').join(', ');
+  const rows = db
+    .prepare(`SELECT expense_id, name FROM expense_items WHERE expense_id IN (${marks}) ORDER BY id`)
+    .all(...ids);
+  for (const row of rows) {
+    const list = map.get(row.expense_id) ?? [];
+    list.push(row.name);
+    map.set(row.expense_id, list);
+  }
+  return map;
+}
+
+function saveItems(expenseId, items) {
+  db.prepare('DELETE FROM expense_items WHERE expense_id = ?').run(expenseId);
+  const insert = db.prepare('INSERT INTO expense_items (expense_id, name) VALUES (?, ?)');
+  for (const name of items) insert.run(expenseId, name);
+}
+
+// Negozi già usati: aiutano a riconoscere il nome dallo scontrino.
+export function knownStores() {
+  return db
+    .prepare(`
+      SELECT store, COUNT(*) AS count FROM expenses
+      WHERE store IS NOT NULL AND store <> ''
+      GROUP BY store ORDER BY count DESC, store LIMIT 50
+    `)
+    .all();
+}
+
+// Prodotti già comprati: aiutano a leggere meglio gli scontrini nuovi.
+export function knownProducts() {
+  return db
+    .prepare('SELECT name, COUNT(*) AS count FROM expense_items GROUP BY name ORDER BY count DESC, name LIMIT 500')
+    .all();
 }
 
 function checkStore(value) {
@@ -107,12 +188,17 @@ export function addExpense(body = {}) {
   const category = categoryOf(body.category);
   const source = body.source === 'receipt' ? 'receipt' : 'manual';
 
+  const items = checkItems(body.items) ?? [];
+
   const info = db
     .prepare('INSERT INTO expenses (day, amount_cents, store, category, note, source) VALUES (?, ?, ?, ?, ?, ?)')
     .run(day, cents, store, category, note, source);
 
-  const row = db.prepare('SELECT * FROM expenses WHERE id = ?').get(Number(info.lastInsertRowid));
-  return { ...expenseOut(row), month: monthOf(day) };
+  const id = Number(info.lastInsertRowid);
+  saveItems(id, items);
+
+  const row = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
+  return { ...expenseOut(row, items), month: monthOf(day) };
 }
 
 export function updateExpense(idValue, body = {}) {
@@ -126,11 +212,15 @@ export function updateExpense(idValue, body = {}) {
   const note = body.note === undefined ? row.note : checkNote(body.note);
   const category = body.category === undefined ? row.category : categoryOf(body.category);
 
+  const items = checkItems(body.items);
+
   db.prepare('UPDATE expenses SET day = ?, amount_cents = ?, store = ?, category = ?, note = ? WHERE id = ?')
     .run(day, cents, store, category, note, id);
+  if (items !== null) saveItems(id, items);
 
   const updated = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
-  return { ...expenseOut(updated), month: monthOf(day) };
+  const saved = items ?? itemsFor([id]).get(id) ?? [];
+  return { ...expenseOut(updated, saved), month: monthOf(day) };
 }
 
 export function deleteExpense(idValue) {
@@ -145,11 +235,14 @@ export function deleteExpense(idValue) {
 export function budgetMonth(monthValue) {
   const month = checkMonth(monthValue);
   const budget = budgetRow(month);
+  const { startDay } = budgetSettings();
+  const period = periodOf(month, startDay);
 
   const rows = db
-    .prepare('SELECT * FROM expenses WHERE substr(day, 1, 7) = ? ORDER BY day DESC, id DESC')
-    .all(month);
-  const expenses = rows.map(expenseOut);
+    .prepare('SELECT * FROM expenses WHERE day >= ? AND day <= ? ORDER BY day DESC, id DESC')
+    .all(period.from, period.to);
+  const itemMap = itemsFor(rows.map((row) => row.id));
+  const expenses = rows.map((row) => expenseOut(row, itemMap.get(row.id) ?? []));
   const sumCents = rows.reduce((sum, row) => sum + row.amount_cents, 0);
   const spentCents = budget.start_cents + sumCents;
   const remainingCents = budget.amount_cents - spentCents;
@@ -190,18 +283,19 @@ export function budgetMonth(monthValue) {
     .sort((a, b) => (a.day < b.day ? 1 : -1));
 
   const now = today();
-  const currentMonth = monthOf(now);
-  const total = daysInMonth(month);
+  const periodFrom = new Date(`${period.from}T00:00:00`);
+  const periodTo = new Date(`${period.to}T00:00:00`);
+  const todayDate = new Date(`${now}T00:00:00`);
+  const total = Math.round((periodTo - periodFrom) / 86400000) + 1;
   let daysLeft = 0;
   let elapsedDays = total;
 
-  if (month === currentMonth) {
-    const dayNumber = Number(now.slice(8, 10));
-    daysLeft = total - dayNumber + 1;
-    elapsedDays = dayNumber;
-  } else if (month > currentMonth) {
+  if (todayDate < periodFrom) {
     daysLeft = total;
     elapsedDays = 0;
+  } else if (todayDate <= periodTo) {
+    daysLeft = Math.round((periodTo - todayDate) / 86400000) + 1;
+    elapsedDays = Math.round((todayDate - periodFrom) / 86400000) + 1;
   }
 
   // Media degli scontrini degli ultimi 60 giorni, per i consigli.
@@ -213,6 +307,9 @@ export function budgetMonth(monthValue) {
 
   return {
     month,
+    startDay,
+    periodStart: period.from,
+    periodEnd: period.to,
     budget: round(budget.amount_cents / 100, 2),
     startSpent: round(budget.start_cents / 100, 2),
     spent: round(spentCents / 100, 2),
@@ -227,9 +324,7 @@ export function budgetMonth(monthValue) {
       dailyLeft: daysLeft > 0 ? round(Math.max(remainingCents, 0) / 100 / daysLeft, 2) : null,
       avgReceipt: recent.length > 0 ? round(recentCents / recent.length / 100, 2) : null,
       avgWeek: elapsedDays > 0 ? round(spentCents / 100 / (elapsedDays / 7), 2) : null,
-      forecast: month === currentMonth && elapsedDays >= 3
-        ? round(spentCents / 100 / elapsedDays * total, 2)
-        : null,
+      forecast: elapsedDays >= 3 ? round((spentCents / 100 / elapsedDays) * total, 2) : null,
       receiptCount: recent.length,
     },
   };
