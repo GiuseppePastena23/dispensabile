@@ -23,18 +23,18 @@ export function monthOf(day) {
 }
 
 // Il budget può ripartire in un giorno diverso dal primo.
-export function budgetSettings() {
-  const saved = readSetting('budget', { startDay: 1 });
+export function budgetSettings(ownerId) {
+  const saved = readSetting(ownerId, 'budget', { startDay: 1 });
   const day = Number(saved.startDay);
   return { startDay: Number.isInteger(day) && day >= 1 && day <= 28 ? day : 1 };
 }
 
-export function saveBudgetSettings(body = {}) {
-  const startDay = body.startDay === undefined ? budgetSettings().startDay : Number(body.startDay);
+export function saveBudgetSettings(ownerId, body = {}) {
+  const startDay = body.startDay === undefined ? budgetSettings(ownerId).startDay : Number(body.startDay);
   if (!Number.isInteger(startDay) || startDay < 1 || startDay > 28) {
     throw badRequest('Scegli un giorno da 1 a 28');
   }
-  writeSetting('budget', { startDay });
+  writeSetting(ownerId, 'budget', { startDay });
   return { startDay };
 }
 
@@ -51,22 +51,21 @@ function periodOf(month, startDay) {
   return { from, to };
 }
 
-function daysInMonth(month) {
-  const [year, monthNumber] = month.split('-').map(Number);
-  return new Date(year, monthNumber, 0).getDate();
-}
-
 // Il budget dell'ultimo mese salvato: il mese nuovo parte da lì.
-function lastBudgetCents() {
-  const row = db.prepare('SELECT amount_cents FROM budgets ORDER BY month DESC LIMIT 1').get();
+function lastBudgetCents(ownerId) {
+  const row = db
+    .prepare('SELECT amount_cents FROM budgets WHERE owner_id = ? ORDER BY month DESC LIMIT 1')
+    .get(Number(ownerId));
   return row ? row.amount_cents : DEFAULT_BUDGET_CENTS;
 }
 
 // Riga del mese, anche se non è ancora salvata.
-function budgetRow(month) {
-  const row = db.prepare('SELECT month, amount_cents, start_cents FROM budgets WHERE month = ?').get(month);
+function budgetRow(ownerId, month) {
+  const row = db
+    .prepare('SELECT month, amount_cents, start_cents FROM budgets WHERE owner_id = ? AND month = ?')
+    .get(Number(ownerId), month);
   if (row) return row;
-  return { month, amount_cents: lastBudgetCents(), start_cents: 0 };
+  return { month, amount_cents: lastBudgetCents(ownerId), start_cents: 0 };
 }
 
 function centsFromEuro(value, { allowZero = false } = {}) {
@@ -131,13 +130,13 @@ function itemsOut(items) {
 }
 
 // Prodotti di più spese in una query sola.
-function itemsFor(ids) {
+function itemsFor(ownerId, ids) {
   const map = new Map();
   if (ids.length === 0) return map;
   const marks = ids.map(() => '?').join(', ');
   const rows = db
-    .prepare(`SELECT expense_id, name, price_cents FROM expense_items WHERE expense_id IN (${marks}) ORDER BY id`)
-    .all(...ids);
+    .prepare(`SELECT expense_id, name, price_cents FROM expense_items WHERE owner_id = ? AND expense_id IN (${marks}) ORDER BY id`)
+    .all(Number(ownerId), ...ids);
   for (const row of rows) {
     const list = map.get(row.expense_id) ?? [];
     list.push({ name: row.name, price: round(row.price_cents / 100, 2) });
@@ -146,39 +145,42 @@ function itemsFor(ids) {
   return map;
 }
 
-function saveItems(expenseId, items) {
-  db.prepare('DELETE FROM expense_items WHERE expense_id = ?').run(expenseId);
-  const insert = db.prepare('INSERT INTO expense_items (expense_id, name, price_cents) VALUES (?, ?, ?)');
-  for (const item of items) insert.run(expenseId, item.name, item.cents);
+function saveItems(ownerId, expenseId, items) {
+  const owner = Number(ownerId);
+  db.prepare('DELETE FROM expense_items WHERE expense_id = ? AND owner_id = ?').run(expenseId, owner);
+  const insert = db.prepare('INSERT INTO expense_items (owner_id, expense_id, name, price_cents) VALUES (?, ?, ?, ?)');
+  for (const item of items) insert.run(owner, expenseId, item.name, item.cents);
 }
 
 // Negozi già usati: aiutano a riconoscere il nome dallo scontrino.
-export function knownStores() {
+export function knownStores(ownerId) {
   return db
     .prepare(`
       SELECT store, COUNT(*) AS count FROM expenses
-      WHERE store IS NOT NULL AND store <> ''
+      WHERE owner_id = ? AND store IS NOT NULL AND store <> ''
       GROUP BY store ORDER BY count DESC, store LIMIT 50
     `)
-    .all();
+    .all(Number(ownerId));
 }
 
 // Prodotti già comprati: aiutano a leggere gli scontrini nuovi.
 // Con il prezzo più recente: la prossima volta lo scontrino non lo ripete.
-export function knownProducts() {
+export function knownProducts(ownerId) {
+  const owner = Number(ownerId);
   const rows = db
     .prepare(`
       SELECT name, COUNT(*) AS count,
              (SELECT i2.price_cents FROM expense_items i2
                 JOIN expenses e2 ON e2.id = i2.expense_id
-               WHERE i2.name = i.name AND i2.price_cents > 0
+               WHERE i2.name = i.name AND i2.price_cents > 0 AND i2.owner_id = ?
                ORDER BY e2.day DESC, e2.id DESC LIMIT 1) AS last_cents
         FROM expense_items i
+       WHERE i.owner_id = ?
        GROUP BY name
        ORDER BY count DESC, name
        LIMIT 500
     `)
-    .all();
+    .all(owner, owner);
 
   return rows.map((row) => ({
     name: row.name,
@@ -200,24 +202,26 @@ function checkNote(value) {
 }
 
 // Cambia il budget del mese o quanto era già speso.
-export function setBudget(monthValue, body = {}) {
+export function setBudget(ownerId, monthValue, body = {}) {
+  const owner = Number(ownerId);
   const month = checkMonth(monthValue);
-  const current = budgetRow(month);
+  const current = budgetRow(owner, month);
   const amount = body.amount === undefined ? current.amount_cents : centsFromEuro(body.amount);
   const start = body.startSpent === undefined
     ? current.start_cents
     : centsFromEuro(body.startSpent, { allowZero: true });
 
   db.prepare(`
-    INSERT INTO budgets (month, amount_cents, start_cents) VALUES (?, ?, ?)
-    ON CONFLICT(month) DO UPDATE SET amount_cents = excluded.amount_cents, start_cents = excluded.start_cents
-  `).run(month, amount, start);
+    INSERT INTO budgets (owner_id, month, amount_cents, start_cents) VALUES (?, ?, ?, ?)
+    ON CONFLICT(owner_id, month) DO UPDATE SET amount_cents = excluded.amount_cents, start_cents = excluded.start_cents
+  `).run(owner, month, amount, start);
 
-  return budgetMonth(month);
+  return budgetMonth(owner, month);
 }
 
 // Aggiunge uno scontrino o una spesa scritta a mano.
-export function addExpense(body = {}) {
+export function addExpense(ownerId, body = {}) {
+  const owner = Number(ownerId);
   const day = checkDay(body.day ?? today());
   const cents = centsFromEuro(body.amount);
   const store = checkStore(body.store);
@@ -228,19 +232,20 @@ export function addExpense(body = {}) {
   const items = checkItems(body.items) ?? [];
 
   const info = db
-    .prepare('INSERT INTO expenses (day, amount_cents, store, category, note, source) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(day, cents, store, category, note, source);
+    .prepare('INSERT INTO expenses (owner_id, day, amount_cents, store, category, note, source) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(owner, day, cents, store, category, note, source);
 
   const id = Number(info.lastInsertRowid);
-  saveItems(id, items);
+  saveItems(owner, id, items);
 
-  const row = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
+  const row = db.prepare('SELECT * FROM expenses WHERE id = ? AND owner_id = ?').get(id, owner);
   return { ...expenseOut(row, itemsOut(items)), month: monthOf(day) };
 }
 
-export function updateExpense(idValue, body = {}) {
+export function updateExpense(ownerId, idValue, body = {}) {
+  const owner = Number(ownerId);
   const id = Number(idValue);
-  const row = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
+  const row = db.prepare('SELECT * FROM expenses WHERE id = ? AND owner_id = ?').get(id, owner);
   if (!row) throw notFound('Spesa non trovata');
 
   const day = body.day === undefined ? row.day : checkDay(body.day);
@@ -251,27 +256,29 @@ export function updateExpense(idValue, body = {}) {
 
   const items = checkItems(body.items);
 
-  db.prepare('UPDATE expenses SET day = ?, amount_cents = ?, store = ?, category = ?, note = ? WHERE id = ?')
-    .run(day, cents, store, category, note, id);
-  if (items !== null) saveItems(id, items);
+  db.prepare('UPDATE expenses SET day = ?, amount_cents = ?, store = ?, category = ?, note = ? WHERE id = ? AND owner_id = ?')
+    .run(day, cents, store, category, note, id, owner);
+  if (items !== null) saveItems(owner, id, items);
 
-  const updated = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
-  const saved = items !== null ? itemsOut(items) : (itemsFor([id]).get(id) ?? []);
+  const updated = db.prepare('SELECT * FROM expenses WHERE id = ? AND owner_id = ?').get(id, owner);
+  const saved = items !== null ? itemsOut(items) : (itemsFor(owner, [id]).get(id) ?? []);
   return { ...expenseOut(updated, saved), month: monthOf(day) };
 }
 
-export function deleteExpense(idValue) {
+export function deleteExpense(ownerId, idValue) {
+  const owner = Number(ownerId);
   const id = Number(idValue);
-  const row = db.prepare('SELECT id, day FROM expenses WHERE id = ?').get(id);
+  const row = db.prepare('SELECT id, day FROM expenses WHERE id = ? AND owner_id = ?').get(id, owner);
   if (!row) throw notFound('Spesa non trovata');
-  db.prepare('DELETE FROM expenses WHERE id = ?').run(id);
+  db.prepare('DELETE FROM expenses WHERE id = ? AND owner_id = ?').run(id, owner);
   return { id, month: monthOf(row.day) };
 }
 
 // Stato del mese: soldi, dove e come li hai spesi, consigli.
-export function budgetMonth(monthValue) {
+export function budgetMonth(ownerId, monthValue) {
+  const owner = Number(ownerId);
   let month = checkMonth(monthValue);
-  const { startDay } = budgetSettings();
+  const { startDay } = budgetSettings(owner);
 
   // Se il periodo di questo mese non è ancora iniziato (es. oggi 14, riparte il
   // 23), mostro il periodo in corso, che è cominciato il mese prima.
@@ -279,13 +286,13 @@ export function budgetMonth(monthValue) {
     month = monthBefore(month);
   }
 
-  const budget = budgetRow(month);
+  const budget = budgetRow(owner, month);
   const period = periodOf(month, startDay);
 
   const rows = db
-    .prepare('SELECT * FROM expenses WHERE day >= ? AND day <= ? ORDER BY day DESC, id DESC')
-    .all(period.from, period.to);
-  const itemMap = itemsFor(rows.map((row) => row.id));
+    .prepare('SELECT * FROM expenses WHERE owner_id = ? AND day >= ? AND day <= ? ORDER BY day DESC, id DESC')
+    .all(owner, period.from, period.to);
+  const itemMap = itemsFor(owner, rows.map((row) => row.id));
   const expenses = rows.map((row) => expenseOut(row, itemMap.get(row.id) ?? []));
   const sumCents = rows.reduce((sum, row) => sum + row.amount_cents, 0);
   const spentCents = budget.start_cents + sumCents;
@@ -345,8 +352,8 @@ export function budgetMonth(monthValue) {
   // Media degli scontrini degli ultimi 60 giorni, per i consigli.
   const from = toDay(new Date(Date.now() - AVERAGE_DAYS * 86400000));
   const recent = db
-    .prepare('SELECT amount_cents FROM expenses WHERE day >= ? AND day <= ?')
-    .all(from, now);
+    .prepare('SELECT amount_cents FROM expenses WHERE owner_id = ? AND day >= ? AND day <= ?')
+    .all(owner, from, now);
   const recentCents = recent.reduce((sum, row) => sum + row.amount_cents, 0);
 
   return {

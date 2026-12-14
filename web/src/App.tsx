@@ -33,12 +33,12 @@ export default function App() {
     auth
       .state()
       .then((state) => {
-        if (!state.set) setLock('setup');
-        else setLock(state.unlocked ? 'open' : 'locked');
+        if (!state.setup) setLock('setup');
+        else setLock('locked');
       })
       .catch(() => {
-        // Senza rete lascio guardare le copie salvate.
-        setLock(navigator.onLine ? 'locked' : 'open');
+        // Senza una risposta del server non apro l'app: niente dati offline.
+        setLock('locked');
       });
 
     const bloccata = () => setLock('locked');
@@ -114,7 +114,7 @@ export default function App() {
       </header>
 
       {!online && (
-        <p className="notice offline">Sei offline. Puoi guardare i dati. I salvataggi restano in coda.</p>
+        <p className="notice offline">Sei offline. I salvataggi restano in coda, ma i dati non sono disponibili.</p>
       )}
       {queued > 0 && (
         <p className="notice">

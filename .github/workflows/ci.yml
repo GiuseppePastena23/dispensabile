@@ -14,10 +14,16 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Installa le dipendenze del server
         run: npm --prefix server ci
+
+      - name: Installa le dipendenze del web
+        run: npm --prefix web ci
+
+      - name: Controlla i tipi del web
+        run: npm --prefix web run typecheck
 
       - name: Gira le prove
         run: npm test

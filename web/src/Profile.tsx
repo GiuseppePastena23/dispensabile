@@ -46,7 +46,7 @@ export default function Profile({ onClose, onChanged }: Props) {
     setThemeState(value);
   };
 
-  // Chiude la sessione e torna alla schermata del PIN.
+  // Chiude la sessione, svuota cache e coda, poi torna all'accesso.
   const lockNow = () => {
     auth
       .lock()
@@ -93,11 +93,11 @@ export default function Profile({ onClose, onChanged }: Props) {
         </section>
 
         <section className="card settings">
-          <h2>Blocco app</h2>
+          <h2>Accesso</h2>
           <div className="settings-row">
-            <span>Chi apre il link deve scrivere il PIN</span>
+            <span>Chi apre il link deve fare login</span>
             <button type="button" className="btn small" onClick={lockNow}>
-              Blocca ora
+              Esci
             </button>
           </div>
         </section>

@@ -3,18 +3,31 @@ services:
     build: .
     container_name: spesa-app
     restart: unless-stopped
+    # L'origine resta raggiungibile solo da questo computer; il tunnel parla con app:3000.
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       - DATA_DIR=/app/data
       - TZ=Europe/Rome
       # Se questa cartella contiene la build Flutter, il server serve quella.
       - WEB_DIST=/app/flutter-web
+      - SETUP_TOKEN=${SETUP_TOKEN:-}
     volumes:
       - ./data:/app/data
       - ./flutter-web:/app/flutter-web:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    init: true
+    mem_limit: 512m
+    pids_limit: 256
 
   # Tunnel HTTPS verso Cloudflare. Il token si mette nel file .env.
+  # La Public Hostname del tunnel deve puntare a http://app:3000.
   cloudflared:
     image: cloudflare/cloudflared:latest
     container_name: spesa-tunnel
@@ -24,3 +37,7 @@ services:
       - TUNNEL_TOKEN=${TUNNEL_TOKEN}
     depends_on:
       - app
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
