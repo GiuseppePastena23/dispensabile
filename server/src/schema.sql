@@ -231,9 +231,10 @@ CREATE INDEX IF NOT EXISTS expenses_day_idx ON expenses (day);
 
 -- Cosa è stato comprato: una riga per prodotto dello scontrino.
 CREATE TABLE IF NOT EXISTS expense_items (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  expense_id INTEGER NOT NULL REFERENCES expenses (id) ON DELETE CASCADE,
-  name       TEXT    NOT NULL
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  expense_id  INTEGER NOT NULL REFERENCES expenses (id) ON DELETE CASCADE,
+  name        TEXT    NOT NULL,
+  price_cents INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS expense_items_expense_idx ON expense_items (expense_id);

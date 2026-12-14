@@ -25,6 +25,9 @@ function ensureColumn(table, column, definition) {
 
 ensureColumn('diary_entries', 'missing_g', 'REAL NOT NULL DEFAULT 0');
 
+// Prezzo di ogni prodotto comprato: 0 quando non lo so.
+ensureColumn('expense_items', 'price_cents', 'INTEGER NOT NULL DEFAULT 0');
+
 // Tag dei pasti: per quali pasti va bene un alimento.
 ensureColumn('foods', 'tags', 'TEXT');
 

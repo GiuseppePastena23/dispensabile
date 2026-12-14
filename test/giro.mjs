@@ -444,24 +444,38 @@ async function prova() {
     day: oggi,
     amount: 0.5,
     store: 'Esselunga',
-    items: ['Pane', 'Latte', 'Pane'],
+    items: [
+      { name: 'Pane', price: 1.2 },
+      { name: 'Latte', price: 0.9 },
+      'Pane',
+    ],
   });
   check(
     'prodotti salvati',
-    conProdotti.items.length === 3 && conProdotti.items[0] === 'Pane',
-    conProdotti.items.join(', '),
+    conProdotti.items.length === 3 && conProdotti.items[0].name === 'Pane',
+    conProdotti.items.map((item) => `${item.name} ${item.price}`).join(', '),
+  );
+  check(
+    'prezzo del prodotto salvato',
+    conProdotti.items[0].price === 1.2 && conProdotti.items[1].price === 0.9 && conProdotti.items[2].price === 0,
+    conProdotti.items.map((item) => item.price).join(', '),
   );
   const meseConProdotti = await call(`/api/budget/${mese}`);
   check(
     'prodotti nella spesa del mese',
-    meseConProdotti.expenses.some((spesa) => spesa.items.includes('Latte')),
+    meseConProdotti.expenses.some((spesa) => spesa.items.some((item) => item.name === 'Latte')),
+  );
+  check(
+    'prezzi nella spesa del mese',
+    meseConProdotti.expenses.some((spesa) => spesa.items.some((item) => item.price === 1.2)),
   );
   check('negozi conosciuti', (await call('/api/stores')).some((riga) => riga.store === 'Esselunga'));
   check('prodotti conosciuti', (await call('/api/products')).some((riga) => riga.name === 'Pane'));
-  const prodottiCambiati = await patch(`/api/expenses/${conProdotti.id}`, { items: ['Acqua'] });
+  const prodottiCambiati = await patch(`/api/expenses/${conProdotti.id}`, { items: [{ name: 'Acqua', price: 0.35 }] });
   check(
     'prodotti aggiornati',
-    prodottiCambiati.items.length === 1 && prodottiCambiati.items[0] === 'Acqua',
+    prodottiCambiati.items.length === 1 && prodottiCambiati.items[0].name === 'Acqua' &&
+      prodottiCambiati.items[0].price === 0.35,
   );
   await del(`/api/expenses/${conProdotti.id}`);
 

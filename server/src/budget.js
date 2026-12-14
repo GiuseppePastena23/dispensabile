@@ -100,19 +100,34 @@ function expenseOut(row, items = []) {
   };
 }
 
-// Prodotti comprati: solo i nomi. I prezzi di riga non sono affidabili.
+// Prodotti comprati: nome e prezzo. Il prezzo può mancare: vale 0.
+// Il prezzo di riga a volte è sbagliato: l'app lo mostra come proposta.
 function checkItems(value) {
   if (value === undefined || value === null) return null;
   if (!Array.isArray(value)) throw badRequest('Elenco dei prodotti non valido');
   const out = [];
   for (const raw of value) {
-    const name = toText(raw);
+    const object = raw !== null && typeof raw === 'object';
+    const name = toText(object ? raw.name : raw);
     if (!name) continue;
     if (name.length > 60) throw badRequest('Il nome del prodotto è troppo lungo');
-    out.push(name);
+
+    let cents = 0;
+    if (object && raw.price !== undefined && raw.price !== null && raw.price !== '') {
+      const price = toNumber(raw.price);
+      if (price === null || price < 0) throw badRequest('Prezzo del prodotto non valido');
+      cents = Math.round(price * 100);
+      if (cents > MAX_CENTS) throw badRequest('Prezzo del prodotto troppo grande');
+    }
+
+    out.push({ name, cents });
   }
   if (out.length > 100) throw badRequest('Troppi prodotti in una spesa');
   return out;
+}
+
+function itemsOut(items) {
+  return items.map((item) => ({ name: item.name, price: round(item.cents / 100, 2) }));
 }
 
 // Prodotti di più spese in una query sola.
@@ -121,11 +136,11 @@ function itemsFor(ids) {
   if (ids.length === 0) return map;
   const marks = ids.map(() => '?').join(', ');
   const rows = db
-    .prepare(`SELECT expense_id, name FROM expense_items WHERE expense_id IN (${marks}) ORDER BY id`)
+    .prepare(`SELECT expense_id, name, price_cents FROM expense_items WHERE expense_id IN (${marks}) ORDER BY id`)
     .all(...ids);
   for (const row of rows) {
     const list = map.get(row.expense_id) ?? [];
-    list.push(row.name);
+    list.push({ name: row.name, price: round(row.price_cents / 100, 2) });
     map.set(row.expense_id, list);
   }
   return map;
@@ -133,8 +148,8 @@ function itemsFor(ids) {
 
 function saveItems(expenseId, items) {
   db.prepare('DELETE FROM expense_items WHERE expense_id = ?').run(expenseId);
-  const insert = db.prepare('INSERT INTO expense_items (expense_id, name) VALUES (?, ?)');
-  for (const name of items) insert.run(expenseId, name);
+  const insert = db.prepare('INSERT INTO expense_items (expense_id, name, price_cents) VALUES (?, ?, ?)');
+  for (const item of items) insert.run(expenseId, item.name, item.cents);
 }
 
 // Negozi già usati: aiutano a riconoscere il nome dallo scontrino.
@@ -203,7 +218,7 @@ export function addExpense(body = {}) {
   saveItems(id, items);
 
   const row = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
-  return { ...expenseOut(row, items), month: monthOf(day) };
+  return { ...expenseOut(row, itemsOut(items)), month: monthOf(day) };
 }
 
 export function updateExpense(idValue, body = {}) {
@@ -224,7 +239,7 @@ export function updateExpense(idValue, body = {}) {
   if (items !== null) saveItems(id, items);
 
   const updated = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
-  const saved = items ?? itemsFor([id]).get(id) ?? [];
+  const saved = items !== null ? itemsOut(items) : (itemsFor([id]).get(id) ?? []);
   return { ...expenseOut(updated, saved), month: monthOf(day) };
 }
 
