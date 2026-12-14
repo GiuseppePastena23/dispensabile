@@ -482,6 +482,19 @@ async function prova() {
       mesePeriodo.expenses.some((spesa) => spesa.store === 'Dopo'),
     `${mesePeriodo.periodStart} → ${mesePeriodo.periodEnd}`,
   );
+  // Con ripartenza dopo oggi, il periodo mostrato è quello in corso.
+  const giornoOggi = Number(oggi.slice(8, 10));
+  if (giornoOggi <= 25) {
+    await patch('/api/budget-settings', { startDay: giornoOggi + 3 });
+    const inCorso = await call(`/api/budget/${mese}`);
+    check(
+      'il periodo contiene oggi',
+      inCorso.periodStart <= oggi && oggi <= inCorso.periodEnd,
+      `${inCorso.periodStart} → ${inCorso.periodEnd}`,
+    );
+    await patch('/api/budget-settings', { startDay: 10 });
+  }
+
   check(
     'giorno di ripartenza sbagliato rifiutato',
     (

@@ -38,6 +38,11 @@ export function saveBudgetSettings(body = {}) {
   return { startDay };
 }
 
+function monthBefore(month) {
+  const [year, monthNumber] = month.split('-').map(Number);
+  return toDay(new Date(year, monthNumber - 2, 1)).slice(0, 7);
+}
+
 // Dal giorno scelto fino al giorno prima del mese dopo.
 function periodOf(month, startDay) {
   const [year, monthNumber] = month.split('-').map(Number);
@@ -233,9 +238,16 @@ export function deleteExpense(idValue) {
 
 // Stato del mese: soldi, dove e come li hai spesi, consigli.
 export function budgetMonth(monthValue) {
-  const month = checkMonth(monthValue);
-  const budget = budgetRow(month);
+  let month = checkMonth(monthValue);
   const { startDay } = budgetSettings();
+
+  // Se il periodo di questo mese non è ancora iniziato (es. oggi 14, riparte il
+  // 23), mostro il periodo in corso, che è cominciato il mese prima.
+  if (startDay > 1 && month === monthOf(today()) && today() < periodOf(month, startDay).from) {
+    month = monthBefore(month);
+  }
+
+  const budget = budgetRow(month);
   const period = periodOf(month, startDay);
 
   const rows = db
