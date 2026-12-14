@@ -9,13 +9,14 @@ function dayBefore(day, days) {
 }
 
 // Medie degli ultimi 7 giorni, contando solo i giorni con almeno un pasto.
-export function weekStats(end = toDay()) {
+export function weekStats(ownerId, end = toDay()) {
+  const owner = Number(ownerId);
   const from = dayBefore(end, 6);
   const days = [];
 
   for (let index = 6; index >= 0; index -= 1) {
     const day = dayBefore(end, index);
-    const data = listDay(day);
+    const data = listDay(owner, day);
     if (data.entries.length === 0) continue;
     days.push({
       day,
@@ -29,7 +30,9 @@ export function weekStats(end = toDay()) {
   const average = (key) =>
     days.length > 0 ? round(days.reduce((sum, item) => sum + item[key], 0) / days.length, 0) : 0;
 
-  const weights = db.prepare('SELECT day, kg FROM weight_logs ORDER BY day DESC LIMIT 14').all();
+  const weights = db
+    .prepare('SELECT day, kg FROM weight_logs WHERE owner_id = ? ORDER BY day DESC LIMIT 14')
+    .all(owner);
 
   return {
     from,

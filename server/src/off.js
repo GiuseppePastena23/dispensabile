@@ -10,6 +10,27 @@ const FIELDS = [
 const MICROS = ['calcium', 'iron', 'magnesium', 'potassium', 'zinc', 'vitamin-c'];
 const HEADERS = { 'User-Agent': 'SpesaApp/0.1 (uso personale)' };
 
+// Risposte già viste: evito di martellare Open Food Facts.
+const CACHE_MS = 10 * 60 * 1000;
+const CACHE_MAX = 200;
+const cache = new Map();
+
+function cached(key, load) {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+
+  const value = load();
+  cache.set(key, { at: Date.now(), value });
+  if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+  return value;
+}
+
+async function readJson(response) {
+  const text = await response.text();
+  if (text.length > 1_000_000) throw new Error('Risposta troppo grande');
+  return JSON.parse(text);
+}
+
 // Open Food Facts a volte risponde 503: riprovo due volte prima di arrendermi.
 async function fetchOff(url, attempts = 3) {
   let response;
@@ -77,36 +98,41 @@ function toProduct(product) {
 }
 
 // Cerca prodotti per nome: utile quando il barcode non c'è o non si legge.
-export async function searchProducts(query) {
+export function searchProducts(query) {
   const term = String(query ?? '').trim();
-  if (term.length < 3) return { found: false, results: [], error: 'Scrivi almeno 3 lettere' };
+  if (term.length < 3) return Promise.resolve({ found: false, results: [], error: 'Scrivi almeno 3 lettere' });
 
-  // L'API v2 ignora il testo cercato: uso la ricerca classica.
-  const url = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(term)}&search_simple=1&action=process&json=1&fields=${FIELDS},code&page_size=20`;
-  const response = await fetchOff(url);
+  return cached(`search:${term.toLowerCase()}`, async () => {
+    // L'API v2 ignora il testo cercato: uso la ricerca classica.
+    const url = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(term)}&search_simple=1&action=process&json=1&fields=${FIELDS},code&page_size=20`;
+    const response = await fetchOff(url);
 
-  if (!response.ok) {
-    return { found: false, results: [], error: `Open Food Facts ha risposto ${response.status}` };
-  }
+    if (!response.ok) {
+      return { found: false, results: [], error: `Open Food Facts ha risposto ${response.status}` };
+    }
 
-  const data = await response.json();
-  const results = (data.products ?? [])
-    .map((product) => ({ barcode: product.code ?? null, found: true, ...toProduct(product) }))
-    .filter((item) => item.name && item.per100g.kcal !== null)
-    .slice(0, 8);
+    const data = await readJson(response);
+    const results = (data.products ?? [])
+      .map((product) => ({ barcode: product.code ?? null, found: true, ...toProduct(product) }))
+      .filter((item) => item.name && item.per100g.kcal !== null)
+      .slice(0, 8);
 
-  return { found: results.length > 0, results };
+    return { found: results.length > 0, results };
+  });
 }
 
-export async function lookupBarcode(barcode) {
-  const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(barcode)}.json?fields=${FIELDS}`;
+export function lookupBarcode(barcode) {
+  const code = String(barcode ?? '').trim();
+  return cached(`barcode:${code}`, async () => {
+    const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=${FIELDS}`;
 
-  const response = await fetchOff(url);
+    const response = await fetchOff(url);
 
-  if (!response.ok) return { found: false, error: `Open Food Facts ha risposto ${response.status}` };
+    if (!response.ok) return { found: false, error: `Open Food Facts ha risposto ${response.status}` };
 
-  const data = await response.json();
-  if (data.status !== 1 || !data.product) return { found: false, error: 'Prodotto non trovato' };
+    const data = await readJson(response);
+    if (data.status !== 1 || !data.product) return { found: false, error: 'Prodotto non trovato' };
 
-  return { found: true, barcode, ...toProduct(data.product) };
+    return { found: true, barcode: code, ...toProduct(data.product) };
+  });
 }

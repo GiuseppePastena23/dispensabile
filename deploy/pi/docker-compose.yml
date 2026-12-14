@@ -1,30 +1,53 @@
 # Backend sul Raspberry. L'immagine arriva da GHCR (CI su GitHub).
 # Uso: docker compose up -d   (serve .env con TUNNEL_TOKEN)
 #
-# Tutti e due i container usano la rete del Raspberry. Così la porta 3000
-# è davvero in ascolto e la route del tunnel (http://127.0.0.1:3000) arriva al server.
+# La porta 3000 è pubblicata su tutte le interfacce del Raspberry, così l'admin
+# si raggiunge anche da altri PC della rete locale. La Public Hostname del tunnel
+# deve puntare a http://app:3000 (rete Docker), non a localhost.
 services:
   app:
     image: ghcr.io/giuseppepastena23/dispensabile:latest
     container_name: spesa-app
     restart: unless-stopped
-    network_mode: host
+    ports:
+      - "3000:3000"
     environment:
       - PORT=3000
       - DATA_DIR=/app/data
       - TZ=Europe/Rome
       - WEB_DIST=/app/flutter-web
+      - SETUP_TOKEN=${SETUP_TOKEN:-}
     volumes:
       - ./data:/app/data
       - ./flutter-web:/app/flutter-web:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    init: true
+    mem_limit: 512m
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
+  # Remotely-managed tunnel: l'ingress si configura nella dashboard Cloudflare.
   cloudflared:
     image: cloudflare/cloudflared:latest
     container_name: spesa-tunnel
     restart: unless-stopped
-    network_mode: host
     command: tunnel --no-autoupdate run
     environment:
       - TUNNEL_TOKEN=${TUNNEL_TOKEN}
     depends_on:
-      - app
+      app:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

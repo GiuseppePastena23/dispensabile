@@ -130,7 +130,21 @@ async function prova() {
       )
     ).startsWith('stato 400'),
   );
-  const primo = await post('/api/auth/setup', { username: 'admin', password: 'password-lunga' });
+  check(
+    'setup bloccato dal tunnel',
+    (
+      await closed(
+        '/api/auth/setup',
+        {
+          method: 'POST',
+          headers: { 'cf-ray': 'test-TEST' },
+          body: JSON.stringify({ username: 'admin', password: 'password-lunga-1' }),
+        },
+        404,
+      )
+    ).startsWith('stato 404'),
+  );
+  const primo = await post('/api/auth/setup', { username: 'admin', password: 'password-lunga-1' });
   token = primo.access;
   refresh = primo.refresh;
   check('amministratore creato', Boolean(token) && primo.user.role === 'admin');
@@ -140,7 +154,7 @@ async function prova() {
     (
       await closed(
         '/api/auth/setup',
-        { method: 'POST', body: JSON.stringify({ username: 'altro', password: 'password-lunga' }) },
+        { method: 'POST', body: JSON.stringify({ username: 'altro', password: 'password-lunga-1' }) },
         400,
       )
     ).startsWith('stato 400'),
@@ -589,7 +603,7 @@ async function prova() {
       )
     ).startsWith('stato 401'),
   );
-  const entrata = await post('/api/auth/login', { username: 'admin', password: 'password-lunga' });
+  const entrata = await post('/api/auth/login', { username: 'admin', password: 'password-lunga-1' });
   check('login con password giusta', Boolean(entrata.access) && Boolean(entrata.refresh));
   const chiSono = await call('/api/auth/me');
   check('il server dice chi sono', chiSono.user?.username === 'admin', chiSono.user?.username);
@@ -603,11 +617,49 @@ async function prova() {
     ).startsWith('stato 401'),
   );
 
-  const utente = await post('/api/admin/users', { username: 'peppe', password: 'password-utente' });
+  const segreto = await post('/api/foods', { name: 'Segreto solo admin', kcal: 100 });
+  const utente = await post('/api/admin/users', { username: 'peppe', password: 'password-utente-1' });
   check('l\u2019admin crea l\u2019utente', utente.user.username === 'peppe' && utente.user.role === 'user');
 
-  const entrataUtente = await post('/api/auth/login', { username: 'peppe', password: 'password-utente' });
+  const entrataUtente = await post('/api/auth/login', { username: 'peppe', password: 'password-utente-1' });
   check('l\u2019utente entra', Boolean(entrataUtente.access));
+  const dispensaUtente = await fetch(`${base}/api/foods`, {
+    headers: { Authorization: `Bearer ${entrataUtente.access}` },
+  }).then((response) => response.json());
+  check(
+    'ogni utente vede solo la propria dispensa',
+    Array.isArray(dispensaUtente) && dispensaUtente.every((item) => item.id !== segreto.id),
+  );
+  check(
+    'un alimento di un altro utente non si apre',
+    (
+      await closed(`/api/foods/${segreto.id}`, { headers: { Authorization: `Bearer ${entrataUtente.access}` } }, 404)
+    ).startsWith('stato 404'),
+  );
+  check(
+    'percorso amministratore codificato resta chiuso',
+    (
+      await closed('/api/%61dmin/users', { headers: { Authorization: `Bearer ${entrataUtente.access}` } }, 403)
+    ).startsWith('stato 403'),
+  );
+  check(
+    'percorso amministratore doppio-encoded resta chiuso',
+    (
+      await closed('/api/%2561dmin/users', { headers: { Authorization: `Bearer ${entrataUtente.access}` } }, 400)
+    ).startsWith('stato 400') ||
+      (
+        await closed('/api/%2561dmin/users', { headers: { Authorization: `Bearer ${entrataUtente.access}` } }, 403)
+      ).startsWith('stato 403') ||
+      (
+        await closed('/api/%2561dmin/users', { headers: { Authorization: `Bearer ${entrataUtente.access}` } }, 404)
+      ).startsWith('stato 404'),
+  );
+  check(
+    'il backup non è per gli utenti normali',
+    (
+      await closed('/api/backup', { headers: { Authorization: `Bearer ${entrataUtente.access}` } }, 403)
+    ).startsWith('stato 403'),
+  );
   check(
     'l\u2019utente non entra in amministrazione',
     (
@@ -615,9 +667,15 @@ async function prova() {
     ).startsWith('stato 403'),
   );
   check(
-    'l\u2019amministrazione non passa dal tunnel',
+    'l\u2019amministrazione non usa il tunnel come permesso',
     (
-      await closed('/api/admin/users', { headers: { Authorization: `Bearer ${token}`, 'cf-ray': 'test-TEST' } }, 404)
+      await closed('/api/admin/users', { headers: { Authorization: `Bearer ${token}`, 'cf-ray': 'test-TEST' } }, 200)
+    ).startsWith('stato 200'),
+  );
+  check(
+    'il backup resta solo in rete locale',
+    (
+      await closed('/api/backup', { headers: { Authorization: `Bearer ${token}`, 'cf-ray': 'test-TEST' } }, 404)
     ).startsWith('stato 404'),
   );
 
@@ -626,7 +684,7 @@ async function prova() {
   const daChiudere = sessioni.sessions.find((voce) => voce.username === 'peppe');
   check(
     'chiudo la sessione dell\u2019utente',
-    (await closed(`/api/admin/sessions/${daChiudere.token}`, { method: 'DELETE' }, 204)).startsWith('stato 204'),
+    (await closed(`/api/admin/sessions/${daChiudere.id}`, { method: 'DELETE' }, 204)).startsWith('stato 204'),
   );
   check(
     'sessione chiusa: il refresh non vale',
@@ -657,7 +715,7 @@ async function prova() {
     (
       await closed(
         '/api/auth/login',
-        { method: 'POST', body: JSON.stringify({ username: 'admin', password: 'password-lunga' }) },
+        { method: 'POST', body: JSON.stringify({ username: 'admin', password: 'password-lunga-1' }) },
         429,
       )
     ).startsWith('stato 429'),

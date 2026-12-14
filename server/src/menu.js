@@ -40,8 +40,8 @@ function pick(list) {
 
 // --- Impostazioni ---------------------------------------------------------
 
-export function menuSettings() {
-  const saved = readSetting('menu', DEFAULT_MENU);
+export function menuSettings(ownerId) {
+  const saved = readSetting(ownerId, 'menu', DEFAULT_MENU);
   const list = Array.isArray(saved.meals) ? saved.meals : MEALS;
   const meals = MEALS.filter((meal) => list.includes(meal));
   const proteinMin = clamp(toNumber(saved.proteinMin) ?? DEFAULT_MENU.proteinMin, 0, 200);
@@ -57,8 +57,8 @@ export function menuSettings() {
   };
 }
 
-export function saveMenuSettings(body) {
-  const current = menuSettings();
+export function saveMenuSettings(ownerId, body) {
+  const current = menuSettings(ownerId);
   const list = Array.isArray(body.meals) ? body.meals : current.meals;
   const meals = MEALS.filter((meal) => list.includes(meal));
   if (meals.length === 0) throw badRequest('Tieni almeno un pasto');
@@ -75,7 +75,7 @@ export function saveMenuSettings(body) {
     maxRepeat: clamp(toNumber(body.maxRepeat) ?? current.maxRepeat, 1, 7),
   };
 
-  writeSetting('menu', next);
+  writeSetting(ownerId, 'menu', next);
   return next;
 }
 
@@ -266,20 +266,20 @@ function shares(meals) {
 }
 
 // Calorie della colazione automatica, se è accesa.
-function breakfastKcal() {
-  const template = breakfastTemplate();
+function breakfastKcal(ownerId) {
+  const template = breakfastTemplate(ownerId);
   if (!template.active) return 0;
   return template.items.reduce((sum, item) => sum + (item.macros?.kcal ?? 0), 0);
 }
 
-function mealTargets(meal, settings, target) {
+function mealTargets(ownerId, meal, settings, target) {
   const share = shares(settings.meals);
   let kcal = target.kcal * (share[meal] ?? 0);
   let protein = target.protein * (share[meal] ?? 0);
   let fat = target.fat * (share[meal] ?? 0);
 
   // La colazione automatica è già nel diario: il resto si divide su meno calorie.
-  const auto = settings.useBreakfast && settings.meals.includes('colazione') ? breakfastKcal() : 0;
+  const auto = settings.useBreakfast && settings.meals.includes('colazione') ? breakfastKcal(ownerId) : 0;
   if (auto > 0 && meal !== 'colazione') {
     const others = settings.meals.filter((item) => item !== 'colazione');
     const otherShare = shares(others)[meal] ?? 0;
@@ -298,12 +298,13 @@ function mealTargets(meal, settings, target) {
 
 // --- Stato del menu -------------------------------------------------------
 
-export function menuState(day) {
-  const target = targetState().active;
-  const settings = menuSettings();
-  const rows = db.prepare('SELECT * FROM menu_plans WHERE day = ?').all(day);
+export function menuState(ownerId, day) {
+  const owner = Number(ownerId);
+  const target = targetState(owner).active;
+  const settings = menuSettings(owner);
+  const rows = db.prepare('SELECT * FROM menu_plans WHERE owner_id = ? AND day = ?').all(owner, day);
   const byMeal = new Map(rows.map((row) => [row.meal, row]));
-  const auto = settings.useBreakfast ? breakfastKcal() : 0;
+  const auto = settings.useBreakfast ? breakfastKcal(owner) : 0;
 
   return {
     day,
@@ -312,7 +313,7 @@ export function menuState(day) {
     breakfast_kcal: Math.round(auto),
     meals: MEALS.map((meal) => {
       const row = byMeal.get(meal);
-      const goal = target ? mealTargets(meal, settings, target) : null;
+      const goal = target ? mealTargets(owner, meal, settings, target) : null;
       return {
         meal,
         enabled: settings.meals.includes(meal),
@@ -326,15 +327,18 @@ export function menuState(day) {
 }
 
 // Quante volte un alimento è già uscito in quel pasto negli ultimi giorni.
-function recentUse() {
+function recentUse(ownerId) {
+  const owner = Number(ownerId);
   const since = new Date();
   since.setDate(since.getDate() - (REPEAT_DAYS - 1));
 
   const counts = new Map();
-  for (const row of db.prepare('SELECT meal, items FROM menu_plans WHERE day >= ?').all(toDay(since))) {
+  for (const row of db
+    .prepare('SELECT meal, items FROM menu_plans WHERE owner_id = ? AND day >= ?')
+    .all(owner, toDay(since))) {
     for (const entry of JSON.parse(row.items)) {
       if (!entry.foodId) continue;
-      const food = db.prepare('SELECT id FROM foods WHERE id = ?').get(entry.foodId);
+      const food = db.prepare('SELECT id FROM foods WHERE id = ? AND owner_id = ?').get(entry.foodId, owner);
       if (!food) continue;
       const key = `${row.meal}:${entry.foodId}`;
       counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -343,33 +347,34 @@ function recentUse() {
   return counts;
 }
 
-export function generatePlan(day, meal) {
+export function generatePlan(ownerId, day, meal) {
+  const owner = Number(ownerId);
   checkDay(day);
   if (!MEALS.includes(meal)) throw badRequest('Pasto non valido');
 
-  const settings = menuSettings();
+  const settings = menuSettings(owner);
   if (!settings.meals.includes(meal)) {
     throw badRequest('Questo pasto è spento nelle impostazioni del menu');
   }
 
-  const target = targetState().active;
+  const target = targetState(owner).active;
   if (!target) throw badRequest('Imposta prima l\'obiettivo giornaliero nelle impostazioni');
 
-  const goal = mealTargets(meal, settings, target);
+  const goal = mealTargets(owner, meal, settings, target);
 
   const foods = db
     .prepare(`
       SELECT f.*, COALESCE(s.total, 0) AS stock_g
       FROM foods f
       LEFT JOIN (
-        SELECT food_id, SUM(grams) AS total FROM stock_lots WHERE grams > 0 GROUP BY food_id
+        SELECT food_id, SUM(grams) AS total FROM stock_lots WHERE grams > 0 AND owner_id = ? GROUP BY food_id
       ) s ON s.food_id = f.id
-      WHERE f.kcal IS NOT NULL AND f.kcal > 0
+      WHERE f.owner_id = ? AND f.kcal IS NOT NULL AND f.kcal > 0
     `)
-    .all();
+    .all(owner, owner);
 
   // Prima scelgo alimenti non usciti troppo spesso in questo pasto.
-  const counts = recentUse();
+  const counts = recentUse(owner);
   const fresh = foods.filter((food) => (counts.get(`${meal}:${food.id}`) ?? 0) < settings.maxRepeat);
   const source = fresh.length >= 4 ? fresh : foods;
 
@@ -405,88 +410,91 @@ export function generatePlan(day, meal) {
   }
 
   db.prepare(`
-    INSERT INTO menu_plans (day, meal, items, kcal, protein, carbs, fat)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(day, meal) DO UPDATE SET
+    INSERT INTO menu_plans (owner_id, day, meal, items, kcal, protein, carbs, fat)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(owner_id, day, meal) DO UPDATE SET
       items = excluded.items, kcal = excluded.kcal, protein = excluded.protein,
       carbs = excluded.carbs, fat = excluded.fat, created_at = datetime('now')
-  `).run(day, meal, JSON.stringify(best.items), best.kcal, best.protein, best.carbs, best.fat);
+  `).run(owner, day, meal, JSON.stringify(best.items), best.kcal, best.protein, best.carbs, best.fat);
 
-  return { ...menuState(day), generated: meal };
+  return { ...menuState(owner, day), generated: meal };
 }
 
 // Ingredienti di una voce del menu: alimento diretto o ingredienti della ricetta vecchia.
-function entryIngredients(entry) {
+function entryIngredients(ownerId, entry) {
+  const owner = Number(ownerId);
   if (entry.foodId) {
-    const food = db.prepare('SELECT id FROM foods WHERE id = ?').get(entry.foodId);
+    const food = db.prepare('SELECT id FROM foods WHERE id = ? AND owner_id = ?').get(entry.foodId, owner);
     if (!food) return [];
     return [{ foodId: entry.foodId, grams: entry.grams }];
   }
   if (!entry.recipeId) return [];
 
-  const recipe = db.prepare('SELECT yield_g FROM recipes WHERE id = ?').get(entry.recipeId);
+  const recipe = db.prepare('SELECT yield_g FROM recipes WHERE id = ? AND owner_id = ?').get(entry.recipeId, owner);
   const factor = recipe && recipe.yield_g > 0 ? entry.grams / recipe.yield_g : 1;
 
   const rows = db
-    .prepare('SELECT food_id, grams FROM recipe_items WHERE recipe_id = ? AND food_id IS NOT NULL')
-    .all(entry.recipeId);
+    .prepare('SELECT food_id, grams FROM recipe_items WHERE recipe_id = ? AND owner_id = ? AND food_id IS NOT NULL')
+    .all(entry.recipeId, owner);
   return rows
     .map((row) => ({ foodId: row.food_id, grams: row.grams * factor }))
-    .filter((part) => Boolean(db.prepare('SELECT id FROM foods WHERE id = ?').get(part.foodId)));
+    .filter((part) => Boolean(db.prepare('SELECT id FROM foods WHERE id = ? AND owner_id = ?').get(part.foodId, owner)));
 }
 
 // Mette in lista solo gli ingredienti del menu che non hai abbastanza in dispensa.
-export function menuToShopping(day) {
+export function menuToShopping(ownerId, day) {
+  const owner = Number(ownerId);
   checkDay(day);
-  const rows = db.prepare('SELECT items FROM menu_plans WHERE day = ?').all(day);
+  const rows = db.prepare('SELECT items FROM menu_plans WHERE owner_id = ? AND day = ?').all(owner, day);
   if (rows.length === 0) throw badRequest('Prima proponi un menu');
 
-  syncShopping();
+  syncShopping(owner);
 
   const need = new Map();
   for (const row of rows) {
     for (const entry of JSON.parse(row.items)) {
-      for (const part of entryIngredients(entry)) {
+      for (const part of entryIngredients(owner, entry)) {
         need.set(part.foodId, (need.get(part.foodId) ?? 0) + part.grams);
       }
     }
   }
 
   const stock = db
-    .prepare('SELECT food_id, SUM(grams) AS total FROM stock_lots WHERE grams > 0 GROUP BY food_id')
-    .all();
+    .prepare('SELECT food_id, SUM(grams) AS total FROM stock_lots WHERE owner_id = ? AND grams > 0 GROUP BY food_id')
+    .all(owner);
   const have = new Map(stock.map((row) => [row.food_id, row.total]));
 
   let added = 0;
   for (const [foodId, grams] of need) {
     if ((have.get(foodId) ?? 0) >= grams) continue;
-    const existing = db.prepare('SELECT id FROM shopping_items WHERE food_id = ?').get(foodId);
+    const existing = db.prepare('SELECT id FROM shopping_items WHERE food_id = ? AND owner_id = ?').get(foodId, owner);
     if (existing) continue;
-    db.prepare("INSERT INTO shopping_items (food_id, origin) VALUES (?, 'menu')").run(foodId);
+    db.prepare("INSERT INTO shopping_items (owner_id, food_id, origin) VALUES (?, ?, 'menu')").run(owner, foodId);
     added += 1;
   }
 
   return added;
 }
 
-export function applyPlan(day, meal) {
+export function applyPlan(ownerId, day, meal) {
+  const owner = Number(ownerId);
   checkDay(day);
   if (!MEALS.includes(meal)) throw badRequest('Pasto non valido');
 
-  const row = db.prepare('SELECT * FROM menu_plans WHERE day = ? AND meal = ?').get(day, meal);
+  const row = db.prepare('SELECT * FROM menu_plans WHERE owner_id = ? AND day = ? AND meal = ?').get(owner, day, meal);
   if (!row) throw badRequest('Prima proponi un menu');
 
   let missing = 0;
   for (const entry of JSON.parse(row.items)) {
     if (entry.foodId) {
-      const food = db.prepare('SELECT id FROM foods WHERE id = ?').get(entry.foodId);
+      const food = db.prepare('SELECT id FROM foods WHERE id = ? AND owner_id = ?').get(entry.foodId, owner);
       if (!food) continue;
     }
     if (entry.recipeId) {
-      const recipe = db.prepare('SELECT id FROM recipes WHERE id = ?').get(entry.recipeId);
+      const recipe = db.prepare('SELECT id FROM recipes WHERE id = ? AND owner_id = ?').get(entry.recipeId, owner);
       if (!recipe) continue;
     }
-    const result = addEntry({
+    const result = addEntry(owner, {
       day,
       meal,
       foodId: entry.foodId ?? null,
@@ -497,5 +505,5 @@ export function applyPlan(day, meal) {
     missing += result.missing;
   }
 
-  return { ...listDay(day), missing: round(missing) };
+  return { ...listDay(owner, day), missing: round(missing) };
 }

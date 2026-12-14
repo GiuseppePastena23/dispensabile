@@ -3,13 +3,16 @@ import { guessTags, normalizeTags } from './tags.js';
 import { estimateCategory, normalizeCategory } from './categories.js';
 import { badRequest, daysUntil, round, toNumber, toText, today } from './util.js';
 
-export function loadFood(id) {
-  const food = db.prepare('SELECT * FROM foods WHERE id = ?').get(Number(id));
+export function loadFood(ownerId, id) {
+  const owner = Number(ownerId);
+  const food = db.prepare('SELECT * FROM foods WHERE id = ? AND owner_id = ?').get(Number(id), owner);
   if (!food) return null;
 
   const lots = db
-    .prepare('SELECT * FROM stock_lots WHERE food_id = ? ORDER BY (expires_on IS NULL), expires_on, created_at')
-    .all(food.id);
+    .prepare(
+      'SELECT * FROM stock_lots WHERE food_id = ? AND owner_id = ? ORDER BY (expires_on IS NULL), expires_on, created_at',
+    )
+    .all(food.id, owner);
 
   const stock = lots.reduce((sum, lot) => sum + lot.grams, 0);
   const nearest = lots.map((lot) => lot.expires_on).filter(Boolean).sort()[0] ?? null;
@@ -25,7 +28,8 @@ export function loadFood(id) {
   };
 }
 
-export function listFoods(query) {
+export function listFoods(ownerId, query) {
+  const owner = Number(ownerId);
   const rows = db
     .prepare(`
       SELECT f.*,
@@ -35,11 +39,12 @@ export function listFoods(query) {
       FROM foods f
       LEFT JOIN (
         SELECT food_id, SUM(grams) AS total, COUNT(*) AS lots, MIN(expires_on) AS nearest_expiry
-        FROM stock_lots WHERE grams > 0 GROUP BY food_id
+        FROM stock_lots WHERE grams > 0 AND owner_id = ? GROUP BY food_id
       ) s ON s.food_id = f.id
+      WHERE f.owner_id = ?
       ORDER BY f.name COLLATE NOCASE
     `)
-    .all();
+    .all(owner, owner);
 
   return rows
     .map((row) => ({
@@ -54,22 +59,26 @@ export function listFoods(query) {
     });
 }
 
-export function insertFood(body) {
+export function insertFood(ownerId, body) {
+  const owner = Number(ownerId);
   const name = toText(body.name);
   if (!name) throw badRequest('Il nome è obbligatorio');
 
   if (body.barcode) {
-    const existing = db.prepare('SELECT id FROM foods WHERE barcode = ?').get(String(body.barcode));
+    const existing = db
+      .prepare('SELECT id FROM foods WHERE barcode = ? AND owner_id = ?')
+      .get(String(body.barcode), owner);
     if (existing) return existing.id;
   }
 
   const info = db
     .prepare(`
-      INSERT INTO foods (name, brand, barcode, unit, grams_per_piece, kcal, protein, carbs, sugars,
+      INSERT INTO foods (owner_id, name, brand, barcode, unit, grams_per_piece, kcal, protein, carbs, sugars,
                          fat, saturated_fat, fiber, salt, micros, category, source, min_stock, tags)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     .run(
+      owner,
       name,
       toText(body.brand),
       toText(body.barcode),
@@ -93,7 +102,8 @@ export function insertFood(body) {
   return Number(info.lastInsertRowid);
 }
 
-export function insertLot(foodId, body) {
+export function insertLot(ownerId, foodId, body) {
+  const owner = Number(ownerId);
   const grams = toNumber(body.grams);
   if (grams === null || grams < 0) throw badRequest('Inserisci i grammi');
   if (grams === 0) throw badRequest('Inserisci i grammi acquistati');
@@ -102,35 +112,36 @@ export function insertLot(foodId, body) {
 
   const info = db
     .prepare(`
-      INSERT INTO stock_lots (food_id, grams, initial_grams, expires_on, bought_on, note)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO stock_lots (owner_id, food_id, grams, initial_grams, expires_on, bought_on, note)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `)
-    .run(foodId, grams, initial, toText(body.expiresOn), toText(body.boughtOn) ?? today(), toText(body.note));
+    .run(owner, foodId, grams, initial, toText(body.expiresOn), toText(body.boughtOn) ?? today(), toText(body.note));
 
   return Number(info.lastInsertRowid);
 }
 
 // Scala i lotti con la scadenza più vicina. Restituisce quanto hai preso e quanto mancava.
-export function consumeFood(foodId, grams) {
+export function consumeFood(ownerId, foodId, grams) {
+  const owner = Number(ownerId);
   const lots = db
     .prepare(`
       SELECT id, grams FROM stock_lots
-      WHERE food_id = ? AND grams > 0
+      WHERE food_id = ? AND owner_id = ? AND grams > 0
       ORDER BY (expires_on IS NULL), expires_on, created_at
     `)
-    .all(foodId);
+    .all(foodId, owner);
 
   let left = grams;
   let used = 0;
-  const update = db.prepare('UPDATE stock_lots SET grams = ? WHERE id = ?');
-  const remove = db.prepare('DELETE FROM stock_lots WHERE id = ?');
+  const update = db.prepare('UPDATE stock_lots SET grams = ? WHERE id = ? AND owner_id = ?');
+  const remove = db.prepare('DELETE FROM stock_lots WHERE id = ? AND owner_id = ?');
 
   for (const lot of lots) {
     if (left <= 0) break;
     const take = Math.min(lot.grams, left);
     const rest = round(lot.grams - take);
-    if (rest <= 0.001) remove.run(lot.id);
-    else update.run(rest, lot.id);
+    if (rest <= 0.001) remove.run(lot.id, owner);
+    else update.run(rest, lot.id, owner);
     left = round(left - take);
     used += take;
   }
@@ -139,12 +150,13 @@ export function consumeFood(foodId, grams) {
 }
 
 // Rimette in dispensa una quantità già consumata, per esempio quando annulli un pasto.
-export function restoreFood(foodId, grams, note) {
+export function restoreFood(ownerId, foodId, grams, note) {
   if (!foodId || !(grams > 0)) return;
-  const food = db.prepare('SELECT id FROM foods WHERE id = ?').get(Number(foodId));
+  const owner = Number(ownerId);
+  const food = db.prepare('SELECT id FROM foods WHERE id = ? AND owner_id = ?').get(Number(foodId), owner);
   if (!food) return;
   db.prepare(`
-    INSERT INTO stock_lots (food_id, grams, initial_grams, expires_on, bought_on, note)
-    VALUES (?, ?, ?, NULL, ?, ?)
-  `).run(foodId, grams, grams, today(), note ?? 'ripristino');
+    INSERT INTO stock_lots (owner_id, food_id, grams, initial_grams, expires_on, bought_on, note)
+    VALUES (?, ?, ?, ?, NULL, ?, ?)
+  `).run(owner, foodId, grams, grams, today(), note ?? 'ripristino');
 }

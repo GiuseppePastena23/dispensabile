@@ -11,9 +11,10 @@ const GOAL_FACTOR = { lose: 0.85, maintain: 1, gain: 1.1 };
 
 // --- Acqua ----------------------------------------------------------------
 
-export function waterState(day) {
-  const settings = readSetting('water', DEFAULT_WATER);
-  const logs = db.prepare('SELECT * FROM water_logs WHERE day = ? ORDER BY id').all(day);
+export function waterState(ownerId, day) {
+  const owner = Number(ownerId);
+  const settings = readSetting(owner, 'water', DEFAULT_WATER);
+  const logs = db.prepare('SELECT * FROM water_logs WHERE owner_id = ? AND day = ? ORDER BY id').all(owner, day);
   const total = logs.reduce((sum, log) => sum + log.ml, 0);
 
   return {
@@ -27,25 +28,28 @@ export function waterState(day) {
   };
 }
 
-export function addWater(body) {
+export function addWater(ownerId, body) {
+  const owner = Number(ownerId);
   const day = checkDay(body.day ?? today());
   const ml = toNumber(body.ml);
   if (ml === null || ml <= 0) throw badRequest('Inserisci i millilitri');
   if (ml > 5000) throw badRequest('Quantità troppo grande');
 
-  db.prepare('INSERT INTO water_logs (day, ml) VALUES (?, ?)').run(day, ml);
-  return waterState(day);
+  db.prepare('INSERT INTO water_logs (owner_id, day, ml) VALUES (?, ?, ?)').run(owner, day, ml);
+  return waterState(owner, day);
 }
 
-export function removeWater(id) {
-  const log = db.prepare('SELECT * FROM water_logs WHERE id = ?').get(Number(id));
+export function removeWater(ownerId, id) {
+  const owner = Number(ownerId);
+  const log = db.prepare('SELECT * FROM water_logs WHERE id = ? AND owner_id = ?').get(Number(id), owner);
   if (!log) throw notFound('Bevuta non trovata');
-  db.prepare('DELETE FROM water_logs WHERE id = ?').run(log.id);
-  return waterState(log.day);
+  db.prepare('DELETE FROM water_logs WHERE id = ? AND owner_id = ?').run(log.id, owner);
+  return waterState(owner, log.day);
 }
 
-export function saveWaterSettings(body) {
-  const current = readSetting('water', DEFAULT_WATER);
+export function saveWaterSettings(ownerId, body) {
+  const owner = Number(ownerId);
+  const current = readSetting(owner, 'water', DEFAULT_WATER);
   // Quantità custom: fino a quattro pulsanti in più.
   let customMl = current.customMl;
   if (Array.isArray(body.customMl)) {
@@ -66,8 +70,8 @@ export function saveWaterSettings(body) {
     throw badRequest('I valori devono essere maggiori di zero');
   }
 
-  writeSetting('water', next);
-  return waterState(today());
+  writeSetting(owner, 'water', next);
+  return waterState(owner, today());
 }
 
 // --- Peso -----------------------------------------------------------------
@@ -77,8 +81,10 @@ function average(rows) {
   return round(rows.reduce((sum, row) => sum + row.kg, 0) / rows.length, 1);
 }
 
-export function weightState() {
-  const logs = db.prepare('SELECT id, day, kg FROM weight_logs ORDER BY day').all();
+export function weightState(ownerId) {
+  const logs = db
+    .prepare('SELECT id, day, kg FROM weight_logs WHERE owner_id = ? ORDER BY day')
+    .all(Number(ownerId));
   const latest = logs.length > 0 ? logs[logs.length - 1] : null;
   const weekly = average(logs.slice(-7));
   const previous = average(logs.slice(-14, -7));
@@ -92,17 +98,18 @@ export function weightState() {
   };
 }
 
-export function saveWeight(body) {
+export function saveWeight(ownerId, body) {
+  const owner = Number(ownerId);
   const day = checkDay(body.day ?? today());
   const kg = toNumber(body.kg);
   if (kg === null || kg < 20 || kg > 400) throw badRequest('Inserisci un peso valido');
 
   db.prepare(`
-    INSERT INTO weight_logs (day, kg) VALUES (?, ?)
-    ON CONFLICT(day) DO UPDATE SET kg = excluded.kg
-  `).run(day, kg);
+    INSERT INTO weight_logs (owner_id, day, kg) VALUES (?, ?, ?)
+    ON CONFLICT(owner_id, day) DO UPDATE SET kg = excluded.kg
+  `).run(owner, day, kg);
 
-  return weightState();
+  return weightState(owner);
 }
 
 // --- Target ---------------------------------------------------------------
@@ -122,10 +129,13 @@ function computeTarget(profile, weightKg) {
   return { kcal, protein, carbs, fat };
 }
 
-export function targetState() {
-  const profile = readSetting('profile', DEFAULT_PROFILE);
-  const target = readSetting('target', DEFAULT_TARGET);
-  const latestWeight = db.prepare('SELECT kg FROM weight_logs ORDER BY day DESC LIMIT 1').get();
+export function targetState(ownerId) {
+  const owner = Number(ownerId);
+  const profile = readSetting(owner, 'profile', DEFAULT_PROFILE);
+  const target = readSetting(owner, 'target', DEFAULT_TARGET);
+  const latestWeight = db
+    .prepare('SELECT kg FROM weight_logs WHERE owner_id = ? ORDER BY day DESC LIMIT 1')
+    .get(owner);
   const weightKg = latestWeight?.kg ?? profile.weightKg ?? null;
   const auto = computeTarget(profile, weightKg);
 
@@ -139,9 +149,10 @@ export function targetState() {
   };
 }
 
-export function saveTarget(body) {
-  const profile = readSetting('profile', DEFAULT_PROFILE);
-  const target = readSetting('target', DEFAULT_TARGET);
+export function saveTarget(ownerId, body) {
+  const owner = Number(ownerId);
+  const profile = readSetting(owner, 'profile', DEFAULT_PROFILE);
+  const target = readSetting(owner, 'target', DEFAULT_TARGET);
 
   const nextProfile = {
     sex: body.sex === 'f' ? 'f' : body.sex === 'm' ? 'm' : profile.sex,
@@ -168,12 +179,13 @@ export function saveTarget(body) {
   }
   if (!(nextManual.kcal > 0)) throw badRequest('Le calorie devono essere maggiori di zero');
 
-  writeSetting('profile', nextProfile);
-  writeSetting('target', { mode: body.mode === 'manual' ? 'manual' : 'auto', manual: nextManual });
+  writeSetting(owner, 'profile', nextProfile);
+  writeSetting(owner, 'target', { mode: body.mode === 'manual' ? 'manual' : 'auto', manual: nextManual });
 
-  return targetState();
+  return targetState(owner);
 }
 
-export function healthState(day) {
-  return { day, water: waterState(day), weight: weightState(), target: targetState() };
+export function healthState(ownerId, day) {
+  const owner = Number(ownerId);
+  return { day, water: waterState(owner, day), weight: weightState(owner), target: targetState(owner) };
 }

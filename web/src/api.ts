@@ -17,14 +17,27 @@ import type {
 } from './types';
 
 const QUEUE_KEY = 'spesa-queue';
-// Due tocchi più vicini di così sono lo stesso tocco ripetuto.
+const QUEUE_MAX_BYTES = 200_000;
+const QUEUE_MAX_ITEMS = 50;
+
+type Tokens = { access: string; refresh: string };
+
+// I gettoni restano solo in memoria: ricaricando la pagina si rientra.
+let accessToken = '';
+let refreshToken = '';
+
+function setTokens(tokens: Tokens) {
+  accessToken = tokens.access ?? '';
+  refreshToken = tokens.refresh ?? '';
+}
+// Due tocchi troppo vicini sono lo stesso tocco ripetuto.
 const DOPPIO_TOCCO_MS = 2500;
 
 type QueuedSave = { path: string; method: string; body: string; at: number };
 
 function readQueue(): QueuedSave[] {
   try {
-    const text = localStorage.getItem(QUEUE_KEY);
+    const text = sessionStorage.getItem(QUEUE_KEY);
     return text ? (JSON.parse(text) as QueuedSave[]) : [];
   } catch {
     return [];
@@ -33,7 +46,7 @@ function readQueue(): QueuedSave[] {
 
 function writeQueue(items: QueuedSave[]) {
   try {
-    localStorage.setItem(QUEUE_KEY, JSON.stringify(items));
+    sessionStorage.setItem(QUEUE_KEY, JSON.stringify(items));
   } catch {
     // Se il telefono non ha spazio, pazienza: il salvataggio si perde.
     return;
@@ -41,6 +54,35 @@ function writeQueue(items: QueuedSave[]) {
 
   // Avvisa chi mostra il numero di salvataggi in attesa.
   window.dispatchEvent(new Event('spesa-queue'));
+}
+
+async function clearCaches() {
+  if (!('caches' in window)) return;
+  try {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) => key.startsWith('spesa-')).map((key) => caches.delete(key)));
+  } catch {
+    // Il browser puo vietare l'accesso alla cache.
+  }
+  navigator.serviceWorker?.controller?.postMessage({ type: 'CLEAR_CACHE' });
+}
+
+// Blocco o uscita: niente gettoni, niente coda, niente copie offline.
+export function clearClientData() {
+  accessToken = '';
+  refreshToken = '';
+  try {
+    sessionStorage.removeItem(QUEUE_KEY);
+  } catch {
+    // Niente storage: va bene lo stesso.
+  }
+  window.dispatchEvent(new Event('spesa-queue'));
+  void clearCaches();
+}
+
+function lockClient() {
+  clearClientData();
+  window.dispatchEvent(new Event('spesa-blocco'));
 }
 
 export function queuedSaves(): number {
@@ -54,10 +96,13 @@ function enqueue(path: string, init?: RequestInit) {
   if (init?.body && typeof init.body !== 'string') return;
 
   const bodyText = String(init?.body ?? '');
+  // Niente foto ne corpi enormi nello storage del browser.
+  if (bodyText.length > QUEUE_MAX_BYTES || bodyText.includes('data:image/')) return;
+
   const now = Date.now();
   const items = readQueue();
 
-  // Un doppio tocco salva una volta sola. Un secondo tocco voluto, più tardi, passa.
+  // Un doppio tocco salva una volta sola. Un secondo tocco voluto, piu tardi, passa.
   const doppioTocco = items.some(
     (item) =>
       item.path === path &&
@@ -67,7 +112,27 @@ function enqueue(path: string, init?: RequestInit) {
   );
   if (doppioTocco) return;
 
-  writeQueue([...items, { path, method, body: bodyText, at: now }]);
+  writeQueue([...items.slice(-(QUEUE_MAX_ITEMS - 1)), { path, method, body: bodyText, at: now }]);
+}
+
+async function refreshAccess(): Promise<boolean> {
+  if (!refreshToken) return false;
+
+  try {
+    const response = await fetch('/api/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh: refreshToken }),
+    });
+    if (!response.ok) return false;
+
+    const data = (await response.json()) as Tokens;
+    if (!data.access || !data.refresh) return false;
+    setTokens(data);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Riprovo i salvataggi in coda. Mi fermo al primo problema di rete.
@@ -80,11 +145,17 @@ export async function flushQueue(): Promise<number> {
     try {
       const response = await fetch(next.path, {
         method: next.method,
-        headers: next.body ? { 'Content-Type': 'application/json' } : {},
+        headers: {
+          ...(next.body ? { 'Content-Type': 'application/json' } : {}),
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
         body: next.body || undefined,
       });
-      // Con l'app bloccata tengo la coda: la mando dopo il PIN.
-      if (response.status === 401) return done;
+      if (response.status === 401) {
+        if (await refreshAccess()) continue;
+        lockClient();
+        return done;
+      }
       if (response.status >= 500) break;
     } catch {
       break;
@@ -98,8 +169,11 @@ export async function flushQueue(): Promise<number> {
   return done;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers: Record<string, string> = init?.body ? { 'Content-Type': 'application/json' } : {};
+async function request<T>(path: string, init?: RequestInit, retried = false): Promise<T> {
+  const headers: Record<string, string> = {
+    ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+  };
 
   let response: Response;
   try {
@@ -109,9 +183,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error('Sei offline. Ho messo il salvataggio in coda: lo mando appena torna la rete.');
   }
 
+  if (response.status === 401 && !retried && (await refreshAccess())) {
+    return request<T>(path, init, true);
+  }
+
   if (response.status === 401) {
-    window.dispatchEvent(new Event('spesa-blocco'));
-    throw new Error('App bloccata. Inserisci il PIN.');
+    lockClient();
+    throw new Error('Sessione scaduta. Entra di nuovo.');
   }
 
   if (response.status === 204) return undefined as T;
@@ -125,8 +203,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 const body = (payload: unknown, method = 'POST') => ({ method, body: JSON.stringify(payload) });
 
-// Le chiamate del blocco non finiscono mai in coda: il PIN non va in localStorage.
-async function lockCall(path: string, payload?: unknown) {
+type AuthResult = Tokens & { user: { id: number; username: string; role: string } };
+
+async function authCall(path: string, payload?: unknown): Promise<AuthResult> {
   const response = await fetch(
     path,
     payload === undefined
@@ -137,14 +216,38 @@ async function lockCall(path: string, payload?: unknown) {
   const text = await response.text();
   const data = text ? JSON.parse(text) : null;
   if (!response.ok) throw new Error(data?.error ?? `Errore ${response.status}`);
-  return data as { set: boolean; unlocked: boolean };
+  return data as AuthResult;
 }
 
 export const auth = {
-  state: () => lockCall('/api/lock'),
-  setup: (pin: string) => lockCall('/api/lock/setup', { pin }),
-  unlock: (pin: string) => lockCall('/api/lock/login', { pin }),
-  lock: () => lockCall('/api/lock/logout', {}),
+  state: async () => {
+    const response = await fetch('/api/auth/state');
+    if (!response.ok) throw new Error('Server non raggiungibile');
+    return (await response.json()) as { setup: boolean };
+  },
+  setup: async (username: string, password: string) => {
+    const data = await authCall('/api/auth/setup', { username, password });
+    setTokens(data);
+    return data;
+  },
+  unlock: async (username: string, password: string) => {
+    const data = await authCall('/api/auth/login', { username, password });
+    setTokens(data);
+    return data;
+  },
+  lock: async () => {
+    try {
+      if (refreshToken) {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh: refreshToken }),
+        });
+      }
+    } finally {
+      lockClient();
+    }
+  },
 };
 
 export const api = {
