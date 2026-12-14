@@ -470,6 +470,14 @@ async function prova() {
     meseConProdotti.expenses.some((spesa) => spesa.items.some((item) => item.price === 1.2)),
   );
   check('negozi conosciuti', (await call('/api/stores')).some((riga) => riga.store === 'Esselunga'));
+  const categoriaPane = await call(`/api/category/guess?name=${encodeURIComponent('PANE INTEGRALE')}`);
+  const categoriaMela = await call(`/api/category/guess?name=${encodeURIComponent('MELA')}`);
+  check(
+    'categoria stimata dal nome',
+    categoriaPane.category === 'carb' && categoriaMela.category === 'fruit',
+    `${categoriaPane.category}, ${categoriaMela.category}`,
+  );
+
   const prodottiNoti = await call('/api/products');
   check('prodotti conosciuti', prodottiNoti.some((riga) => riga.name === 'Pane'));
   check(

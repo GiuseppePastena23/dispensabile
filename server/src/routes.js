@@ -556,6 +556,20 @@ export async function routes(app) {
     return reply.code(204).send();
   });
 
+  // Categoria stimata dal nome e dai valori: l'app la mostra nel form.
+  app.get('/api/category/guess', async (request) => {
+    const query = request.query ?? {};
+    return {
+      category: estimateCategory({
+        name: query.name,
+        kcal: query.kcal,
+        protein: query.protein,
+        carbs: query.carbs,
+        fat: query.fat,
+      }),
+    };
+  });
+
   // Nomi già visti: l'app li usa per leggere meglio gli scontrini nuovi.
   app.get('/api/stores', async () => knownStores());
   app.get('/api/products', async () => knownProducts());
