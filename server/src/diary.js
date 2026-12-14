@@ -278,7 +278,7 @@ export function addTemplateItem(body) {
 
   db.prepare('INSERT INTO meal_template_items (template_id, food_id, recipe_id, grams) VALUES (?, ?, ?, ?)')
     .run(template.id, foodId, recipeId, grams);
-  return breakfastTemplate();
+  return templateFor(meal);
 }
 
 export function deleteTemplateItem(id) {

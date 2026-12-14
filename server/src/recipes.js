@@ -7,10 +7,9 @@ export function cookRecipe(id, grams) {
   const recipe = db.prepare('SELECT id, name, yield_g FROM recipes WHERE id = ?').get(Number(id));
   if (!recipe) throw notFound('Ricetta non trovata');
 
-  const items = db
-    .prepare('SELECT food_id, grams FROM recipe_items WHERE recipe_id = ? AND food_id IS NOT NULL')
-    .all(recipe.id);
-  if (items.length === 0) throw badRequest('La ricetta non ha ingredienti');
+  // Uso gli ingredienti finali: così anche le sotto-ricette vengono tolte dalla dispensa.
+  const leaves = recipeLeaves(recipe.id);
+  if (leaves.length === 0) throw badRequest('La ricetta non ha ingredienti');
 
   const targetGrams = toNumber(grams) ?? recipe.yield_g;
   if (targetGrams <= 0) throw badRequest('Quantità non valida');
@@ -18,15 +17,13 @@ export function cookRecipe(id, grams) {
 
   let consumed = 0;
   let missing = 0;
-  for (const item of items) {
-    const food = db.prepare('SELECT id FROM foods WHERE id = ?').get(item.food_id);
-    if (!food) continue;
-    const result = consumeFood(item.food_id, item.grams * factor);
+  for (const leaf of leaves) {
+    const result = consumeFood(leaf.foodId, leaf.grams * factor);
     consumed += result.consumed;
     missing += result.missing;
   }
 
-  return { name: recipe.name, ingredients: items.length, consumed: round(consumed), missing: round(missing), grams: round(targetGrams) };
+  return { name: recipe.name, ingredients: leaves.length, consumed: round(consumed), missing: round(missing), grams: round(targetGrams) };
 }
 
 export function recipeById(id) {
