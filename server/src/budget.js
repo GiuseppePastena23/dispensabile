@@ -163,11 +163,28 @@ export function knownStores() {
     .all();
 }
 
-// Prodotti già comprati: aiutano a leggere meglio gli scontrini nuovi.
+// Prodotti già comprati: aiutano a leggere gli scontrini nuovi.
+// Con il prezzo più recente: la prossima volta lo scontrino non lo ripete.
 export function knownProducts() {
-  return db
-    .prepare('SELECT name, COUNT(*) AS count FROM expense_items GROUP BY name ORDER BY count DESC, name LIMIT 500')
+  const rows = db
+    .prepare(`
+      SELECT name, COUNT(*) AS count,
+             (SELECT i2.price_cents FROM expense_items i2
+                JOIN expenses e2 ON e2.id = i2.expense_id
+               WHERE i2.name = i.name AND i2.price_cents > 0
+               ORDER BY e2.day DESC, e2.id DESC LIMIT 1) AS last_cents
+        FROM expense_items i
+       GROUP BY name
+       ORDER BY count DESC, name
+       LIMIT 500
+    `)
     .all();
+
+  return rows.map((row) => ({
+    name: row.name,
+    count: row.count,
+    price: row.last_cents ? round(row.last_cents / 100, 2) : null,
+  }));
 }
 
 function checkStore(value) {

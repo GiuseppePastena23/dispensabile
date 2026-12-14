@@ -470,7 +470,13 @@ async function prova() {
     meseConProdotti.expenses.some((spesa) => spesa.items.some((item) => item.price === 1.2)),
   );
   check('negozi conosciuti', (await call('/api/stores')).some((riga) => riga.store === 'Esselunga'));
-  check('prodotti conosciuti', (await call('/api/products')).some((riga) => riga.name === 'Pane'));
+  const prodottiNoti = await call('/api/products');
+  check('prodotti conosciuti', prodottiNoti.some((riga) => riga.name === 'Pane'));
+  check(
+    'il prezzo resta in memoria',
+    prodottiNoti.find((riga) => riga.name === 'Pane')?.price === 1.2,
+    `${prodottiNoti.find((riga) => riga.name === 'Pane')?.price}`,
+  );
   const prodottiCambiati = await patch(`/api/expenses/${conProdotti.id}`, { items: [{ name: 'Acqua', price: 0.35 }] });
   check(
     'prodotti aggiornati',
