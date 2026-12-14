@@ -301,6 +301,12 @@ export function runBreakfast(day, force = false) {
     const template = templateFor(t.meal);
     if (template.items.length === 0) continue;
 
+    // Già applicato oggi: non rimetto gli alimenti che hai tolto dal diario.
+    const alreadyRun = db
+      .prepare('SELECT 1 FROM template_runs WHERE day = ? AND template_id = ?')
+      .get(day, template.id);
+    if (!force && alreadyRun) continue;
+
     const present = new Set(
       db
         .prepare('SELECT food_id, recipe_id FROM diary_entries WHERE day = ? AND template_id = ?')
@@ -334,6 +340,7 @@ export function runBreakfast(day, force = false) {
       added += 1;
     }
 
+    db.prepare('INSERT OR IGNORE INTO template_runs (day, template_id) VALUES (?, ?)').run(day, template.id);
     totalAdded += added;
     totalSkipped += skipped;
   }

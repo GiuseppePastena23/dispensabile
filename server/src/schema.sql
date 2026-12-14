@@ -197,3 +197,11 @@ CREATE TABLE IF NOT EXISTS breakfast_runs (
   template_id INTEGER,
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- Segna quando un pasto ricorrente è già stato applicato in un giorno.
+CREATE TABLE IF NOT EXISTS template_runs (
+  day         TEXT    NOT NULL,
+  template_id INTEGER NOT NULL,
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (day, template_id)
+);
